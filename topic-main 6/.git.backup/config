@@ -1,0 +1,10 @@
+[core]
+	bare = false
+	repositoryformatversion = 0
+	filemode = true
+	ignorecase = true
+	precomposeunicode = true
+	logallrefupdates = true
+[remote "origin"]
+	url = https://github.com/Elliot-Gilford/conversationnotes.git
+	fetch = +refs/heads/*:refs/remotes/origin/*

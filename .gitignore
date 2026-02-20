@@ -1,0 +1,29 @@
+.DS_Store
+**/.DS_Store
+
+# Dependencies
+node_modules/
+**/node_modules/
+Pods/
+**/Pods/
+
+# Build artifacts
+build/
+**/build/
+DerivedData/
+**/DerivedData/
+
+# Bundler
+.bundle/
+**/.bundle/
+vendor/bundle/
+**/vendor/bundle/
+
+# Gradle
+.gradle/
+**/.gradle/
+
+# Xcode user data
+*.xcuserstate
+**/*.xcuserstate
+**/xcuserdata/

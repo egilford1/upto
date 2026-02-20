@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>com.conversationnotes.topic</string>
+    <key>UIUserInterfaceStyle</key>
+    <string>Light</string>
+
+    <!-- ✅ Moved LSApplicationQueriesSchemes to the correct place -->
+    <key>LSApplicationQueriesSchemes</key>
+    <array>
+        <string>whatsapp</string>
+    </array>
+
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>com.googleusercontent.apps.882462184744-a48ikivukn19m5ft0oc8j01rnjutcv5v</string>
+            </array>
+        </dict>
+        
+        
+        <dict>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>conversationnotes</string>
+            </array>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>CFBundleURLName</key>
+            <string>com.conversationnotes.topic</string>
+        </dict>
+        
+        
+        
+        
+    </array>
+</dict>
+</plist>
