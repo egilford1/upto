@@ -258,7 +258,6 @@ public struct CachedAsyncImage<Content>: View where Content: View {
         }
     }
     
-    @Sendable
     private func load() async {
         do {
             if let urlRequest = urlRequest {

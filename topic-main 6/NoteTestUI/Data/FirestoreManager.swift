@@ -14,21 +14,48 @@ class FirestoreManager: ObservableObject {
     
     @Published var shortlist: [NoteEntry] = []
     
-    @Published var entries = [NoteEntry]()
+    @Published var entries = [NoteEntry]() {
+        didSet {
+            if !entries.isEmpty {
+                userHasEntries = true
+            }
+        }
+    }
     
     @Published var showProgress = false
 
+    /// Persisted flag — once true, stays true. Lets the UI skip
+    /// placeholder cards immediately on launch for returning users.
+    @Published var userHasEntries: Bool {
+        didSet {
+            if userHasEntries {
+                UserDefaults.standard.set(true, forKey: "userHasEntries")
+            }
+        }
+    }
+
     private var db = Firestore.firestore()
+    private var entriesListener: ListenerRegistration?
+    private var listeningUserId: String?
 
     @Published var allFolders:[ShortListItem] = []
+
+    init() {
+        self.userHasEntries = UserDefaults.standard.bool(forKey: "userHasEntries")
+    }
     
     var userId:String {
         return Auth.auth().currentUser?.uid ?? "aa"
     }
     
     func fetchData(for userId: String) {
+        if listeningUserId == userId, entriesListener != nil {
+            return
+        }
+        entriesListener?.remove()
+        listeningUserId = userId
         showProgress = true
-        db.collection("yourCollection")
+        entriesListener = db.collection("yourCollection")
           .whereField("userId", isEqualTo: userId)
           .addSnapshotListener { querySnapshot, error in
               self.showProgress = false
@@ -39,6 +66,8 @@ class FirestoreManager: ObservableObject {
               self.entries = documents.compactMap { document in
                   try? document.data(as: NoteEntry.self)
               }
+              
+              Task { await LinkEnrichmentService.shared.enqueueEnrichmentIfNeeded(entries: self.entries, userId: userId) }
               
               self.fetchShortListDataStart(for: userId)
           }
@@ -166,16 +195,33 @@ class FirestoreManager: ObservableObject {
     func getEntry(id:String) -> NoteEntry? {
         return self.entries.first(where: {$0.id == id})
     }
+
+    deinit {
+        entriesListener?.remove()
+    }
 }
 
 
 struct NoteEntry: Codable, Identifiable, Equatable {
     @DocumentID var id: String?
     var field1: String
+    var field1RichText: String?
+    var contactName: String? = nil
     var selectedButton: String
     var timeFrame: String
     var photoURL: String?
+    var linkURL: String?
+    var links: [NoteLink]?
+    var linkTitle: String?
+    var linkDescription: String?
+    var linkEnrichedAt: Timestamp?
     var createdAt: Timestamp
+}
+
+struct NoteLink: Codable, Identifiable, Equatable {
+    var id: String
+    var url: String
+    var title: String
 }
 
 

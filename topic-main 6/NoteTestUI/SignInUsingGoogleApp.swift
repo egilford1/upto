@@ -29,63 +29,25 @@ struct SignInUsingGoogleApp: App {
 
     var body: some Scene {
         WindowGroup {
-//            MainTabView(isSignedIn: $isSignIn)
-                        if !isSignIn {
-            
-                            SignUp()
-                        } else {
-                            AppTabView() // Replace with your main content view
-                        }
+            // MainTabView(isSignedIn: $isSignIn)
+            Group {
+                if !isSignIn {
+                    SignUp()
+                } else {
+                    AppTabView() // Replace with your main content view
+                }
+            }
+            .onOpenURL { url in
+                SharePayloadStore.shared.handleIncomingURL(url)
+            }
         }
     }
 }
     
 
 func handleUniversalLink(_ url: URL) {
-       guard url.host == "conversationnotes-e34b2.web.app",
-             url.path == "/add" else {
-           return
-       }
-
-       // Extract query parameters
-    
-    
-       let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-       let title = components?.queryItems?.first(where: { $0.name == "title" })?.value ?? ""
-       let imageUrl = components?.queryItems?.first(where: { $0.name == "imageUrl" })?.value ?? ""
-       let id = components?.queryItems?.first(where: { $0.name == "id" })?.value ?? ""
-    
-    
-
-       // Create a NoteEntry object
-//       let noteEntry = NoteEntry(id: id, field1: title, photoURL: imageUrl)
-    
-    
-    // Create a NoteEntry object with default values
-    let noteEntry = NoteEntry(
-        id: id,
-        field1: title,
-        photoURL: imageUrl,
-        selectedButton: "Story", // Default value for selectedButton
-        timeFrame: "Week", // Default value for timeFrame
-        createdAt: Timestamp(date: Date()) // Convert Date to Timestamp
-        
-    )
-
-
-       // Navigate to the Add View
-       if let window = UIApplication.shared.windows.first {
-           window.rootViewController?.present(
-               UIHostingController(rootView: AddView(
-                   selectedTab: .constant(.add), // Pass the selected tab binding
-                   hasCompletedOnboarding: .constant(true), // Pass onboarding state
-                   showOnboarding: .constant(false), // Pass onboarding visibility
-                   notesAddedCount: .constant(0), // Pass notes added count
-               )),
-               animated: true
-           )
-       }
-   }
+    SharePayloadStore.shared.handleIncomingURL(url)
+}
 
 
 
@@ -130,6 +92,11 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
         }
         
         FirebaseApp.configure()
+        do {
+            try Auth.auth().useUserAccessGroup("WM6M6VL8AB.com.conversationnotes.topic")
+        } catch {
+            print("Keychain access group error: \(error)")
+        }
         
         // Set up Firebase Messaging
         if #available(iOS 10.0, *) {
@@ -189,7 +156,11 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
     // MARK: - UNUserNotificationCenterDelegate Methods
     
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        completionHandler([.alert, .badge, .sound])
+        if #available(iOS 14.0, *) {
+            completionHandler([.banner, .list, .badge, .sound])
+        } else {
+            completionHandler([.alert, .badge, .sound])
+        }
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
@@ -209,6 +180,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
     func application(_ application: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any]) -> Bool {
         return GIDSignIn.sharedInstance.handle(url)
     }
+
 }
 
 //// Dummy views for illustration

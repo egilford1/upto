@@ -45,10 +45,19 @@ struct ShortListTabView:View {
                 
             }
             .onAppear {
-               
+                prefetchImages(from: vm.allFolders)
+            }
+            .onChange(of: vm.allFolders) { newValue in
+                prefetchImages(from: newValue)
             }
         }
         
+    }
+
+    private func prefetchImages(from folders: [ShortListItem]) {
+        let entries = folders.flatMap { $0.entries ?? [] }
+        let urls = entries.compactMap { $0.photoURL }.compactMap(URL.init)
+        ImageLocalStore.shared.prefetch(urls: Array(urls.prefix(100)))
     }
 }
 
@@ -79,6 +88,7 @@ struct ShortListCategoryView: View {
                                 
                             }
                         }
+                        .buttonStyle(.plain)
                         
                         // Placeholder logic
                         if entries.count < minCardsToShow {

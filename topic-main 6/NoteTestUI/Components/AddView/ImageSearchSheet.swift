@@ -37,50 +37,34 @@ struct ImageSearchSheet: View {
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 100))], spacing: 10) {
                     ForEach(viewModel.imageResults, id: \.self) { imageUrl in
-                        AsyncImage(url: URL(string: imageUrl)) { phase in
-                            switch phase {
-                            case .empty:
-                                Color.gray
-                                    .frame(width: 100, height: 100)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                                
-                            case .success(let image):
-                                image.resizable()
-                                    .scaledToFill()
-                                    .frame(width: 100, height: 100)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                                    .overlay(
-                                        // Show selection indicator
-                                        Group {
-                                            if selectedImageUrl == imageUrl {
-                                                Image(systemName: "checkmark.circle.fill")
-                                                    .foregroundColor(.black)
-                                                    .background(Color.white.opacity(0.9))
-                                                    .clipShape(Circle())
-                                                    .padding(5)
-                                            }
-                                        },
-                                        alignment: .bottomTrailing // Position at bottom-right
-                                    )
-                                    .overlay(
-                                        // Optional: Slight border to indicate selection
-                                        RoundedRectangle(cornerRadius: 10)
-                                            .stroke(selectedImageUrl == imageUrl ? Color.black : Color.clear, lineWidth: 3)
-                                    )
-                                    .onTapGesture {
-                                        selectedImageUrl = imageUrl
-                                    }
-                                
-                            case .failure:
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .resizable()
-                                    .scaledToFit()
-                                    .frame(width: 50, height: 50)
-                                    .foregroundColor(.red)
-                                
-                            @unknown default:
-                                EmptyView()
-                            }
+                        LocalCachedImage(url: URL(string: imageUrl)) { image in
+                            image.resizable()
+                                .scaledToFill()
+                                .frame(width: 100, height: 100)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .overlay(
+                                    Group {
+                                        if selectedImageUrl == imageUrl {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .foregroundColor(.black)
+                                                .background(Color.white.opacity(0.9))
+                                                .clipShape(Circle())
+                                                .padding(5)
+                                        }
+                                    },
+                                    alignment: .bottomTrailing
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .stroke(selectedImageUrl == imageUrl ? Color.black : Color.clear, lineWidth: 3)
+                                )
+                                .onTapGesture {
+                                    selectedImageUrl = imageUrl
+                                }
+                        } placeholder: {
+                            Color.gray
+                                .frame(width: 100, height: 100)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
                         }
                     }
 

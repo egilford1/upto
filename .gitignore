@@ -27,3 +27,8 @@ vendor/bundle/
 *.xcuserstate
 **/*.xcuserstate
 **/xcuserdata/
+
+# Local caches / logs
+.npm-cache/
+**/.npm-cache/
+*.log

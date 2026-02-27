@@ -8,18 +8,36 @@ struct ShortlistedStoryCard: View {
         HStack(spacing: 15) {
             // Image on the left
             if let urlString = entry.photoURL, let url = URL(string: urlString) {
-                AsyncImage(url: url) { image in
-                    image.resizable()
-                } placeholder: {
-                    Color.gray
-                }
-                .frame(width: 134, height: 80)
-                .cornerRadius(8)
-                .clipped()
-            } else {
-                Color.gray
-                    .frame(width: 100, height: 82)
+                ZStack(alignment: .topLeading) {
+                    LocalCachedImage(url: url) { image in
+                        image.resizable()
+                    } placeholder: {
+                        Color.gray
+                    }
+                    .frame(width: 134, height: 80)
                     .cornerRadius(8)
+                    .clipped()
+
+                    if let contactName = entry.contactName,
+                       !contactName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        ContactInitialsBadge(name: contactName, size: 24)
+                            .padding(6)
+                            .shadow(color: Color.black.opacity(0.12), radius: 2, x: 0, y: 1)
+                    }
+                }
+            } else {
+                ZStack(alignment: .topLeading) {
+                    Color.gray
+                        .frame(width: 100, height: 82)
+                        .cornerRadius(8)
+
+                    if let contactName = entry.contactName,
+                       !contactName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        ContactInitialsBadge(name: contactName, size: 24)
+                            .padding(6)
+                            .shadow(color: Color.black.opacity(0.12), radius: 2, x: 0, y: 1)
+                    }
+                }
             }
 
             // Text on the right of the image

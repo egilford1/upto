@@ -3,9 +3,12 @@ import SwiftUI
 struct ContentView: View {
     
     @EnvironmentObject var firestoreManager:FirestoreManager
+    @EnvironmentObject var sharePayload: SharePayloadStore
     @AppStorage("hasCompletedOnboarding") var hasCompletedOnboarding: Bool = false
     @State private var showOnboarding = false
     @State private var notesAddedCount = 0  // <-- Add this line
+    @State private var isShowingNoteDetail = false
+    @State private var noteDetailEntry: NoteEntry? = nil
 
     
     init() {
@@ -30,15 +33,34 @@ struct ContentView: View {
         NavigationView {
             VStack(spacing: 0) {
                 VStack(spacing: 0) {
-                    TabHeaderView(selectedTab: $selectedTab, notesAddedCount: $notesAddedCount)
+                    TabHeaderView(
+                        selectedTab: $selectedTab,
+                        notesAddedCount: $notesAddedCount,
+                        showsBack: isShowingNoteDetail,
+                        onBack: {
+                            isShowingNoteDetail = false
+                            noteDetailEntry = nil
+                        }
+                    )
                     
                     if selectedTab == .view {
-                        ViewTab(firestoreManager: firestoreManager, selectedTab: $selectedTab)
+                        ViewTab(
+                            firestoreManager: firestoreManager,
+                            selectedTab: $selectedTab,
+                            selectedDetailEntry: $noteDetailEntry,
+                            isShowingDetail: $isShowingNoteDetail
+                        )
                     } else if selectedTab == .add {
                         AddView(selectedTab: $selectedTab, hasCompletedOnboarding: $hasCompletedOnboarding, showOnboarding: $showOnboarding, notesAddedCount: $notesAddedCount)
                     }
                     
                     Spacer()
+                }
+            }
+            .onChange(of: selectedTab) { newTab in
+                if newTab != .view {
+                    isShowingNoteDetail = false
+                    noteDetailEntry = nil
                 }
             }
             .onAppear {
@@ -54,6 +76,10 @@ struct ContentView: View {
                         self.showOnboarding = true
                     }
                 }
+                sharePayload.loadPersistedPayload()
+                if sharePayload.payload != nil {
+                    selectedTab = .add
+                }
             }
         }
         .fullScreenCover(isPresented: $showOnboarding) {
@@ -64,6 +90,17 @@ struct ContentView: View {
         }
         .onChange(of: showOnboarding) { newValue in
             print("1 showOnboarding changed to \(newValue)")
+        }
+        .onChange(of: sharePayload.payload) { payload in
+            if payload != nil {
+                selectedTab = .add
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            sharePayload.loadPersistedPayload()
+            if sharePayload.payload != nil {
+                selectedTab = .add
+            }
         }
     }
 }
@@ -97,6 +134,7 @@ struct AppTabView: View {
         TabView(selection: $selectedTab) {
             ContentView()
                 .environmentObject(firestoreManager)
+                .environmentObject(SharePayloadStore.shared)
                 .tag(AppTab.notes.rawValue)
                 .tabItem {
                     VStack {

@@ -1,0 +1,84 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="script-src 'self'; object-src 'self'" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Upto Notes</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="container">
+      <header>
+        <h1>Upto Notes</h1>
+        <button id="authButton" class="secondary">Sign in</button>
+      </header>
+
+      <div id="status" class="status"></div>
+
+      <section class="card">
+        <label for="noteText">Note</label>
+        <div class="editor-toolbar">
+          <button type="button" class="tool-btn" data-action="bullet">•</button>
+          <button type="button" class="tool-btn" data-action="subbullet">Sub</button>
+          <button type="button" class="tool-btn" data-action="bold"><strong>B</strong></button>
+        </div>
+        <textarea id="noteText" rows="4" placeholder="Enter a conversation topic"></textarea>
+
+        <div class="row">
+          <div class="field">
+            <label for="category">Category</label>
+            <select id="category">
+              <option>Story</option>
+              <option>To Do</option>
+              <option>Idea</option>
+              <option selected>Media</option>
+              <option>Games</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="timeFrame">Interesting for</label>
+            <select id="timeFrame">
+              <option>One week</option>
+              <option>One month</option>
+              <option>One year</option>
+            </select>
+          </div>
+        </div>
+
+        <label for="imageUrl">Image URL</label>
+        <input id="imageUrl" type="url" placeholder="https://..." />
+        <div id="imagePreview" class="image-preview hidden">
+          <img id="imagePreviewImg" alt="Image preview" />
+        </div>
+
+        <div class="divider">or</div>
+
+        <div class="upload-row">
+          <label for="imageFile" class="upload-circle" title="Upload image" aria-label="Upload image">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z" />
+            </svg>
+          </label>
+          <input id="imageFile" class="upload-input" type="file" accept="image/*" />
+        </div>
+
+        <label for="linkUrl">Link</label>
+        <input id="linkUrl" type="url" placeholder="https://..." />
+
+        <button id="saveButton" class="primary">Save note</button>
+      </section>
+
+      <section class="card">
+        <h2>Recent notes</h2>
+        <ul id="recentNotes" class="recent-list"></ul>
+      </section>
+    </div>
+
+    <script src="node_modules/firebase/firebase-app-compat.js"></script>
+    <script src="node_modules/firebase/firebase-auth-compat.js"></script>
+    <script src="node_modules/firebase/firebase-firestore-compat.js"></script>
+    <script src="node_modules/firebase/firebase-storage-compat.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>

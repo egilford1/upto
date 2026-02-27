@@ -35,7 +35,7 @@ func calculateScore(for note: NoteEntry, currentDate: Date = Date()) -> Double {
         return 0
     }
     
-    print("Evaluating Note ID: \(note.field1 ?? "unknown"), Time Frame: \(note.timeFrame), Elapsed Days: \(elapsedDays)")
+    print("Evaluating Note ID: \(note.field1), Time Frame: \(note.timeFrame), Elapsed Days: \(elapsedDays)")
 
 
     switch boostDuration {

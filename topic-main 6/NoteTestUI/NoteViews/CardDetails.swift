@@ -1,6 +1,9 @@
 
 import SwiftUI
+import Foundation
 import Firebase
+import FirebaseStorage
+import PhotosUI
 
 struct NoteDetailView: View {
     var isShortListItem = false
@@ -12,7 +15,18 @@ struct NoteDetailView: View {
     @State private var showingDeleteAlert = false
     @State private var isEditing = false
     @State private var editedTitle: String
+    @State private var editedCategory: String
     @State private var showNameChange = false
+    private let categories: [String] = ["Story", "To Do", "Idea", "Media", "Games", "Other"]
+
+    // Image editing state
+    @State private var currentPhotoURL: String?
+    @State private var showImageActionButtons = false
+    @State private var showPhotoPicker = false
+    @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var photoData: Data?
+    @State private var showImageSearchSheet = false
+    @State private var selectedImageUrl: String?
 
     @EnvironmentObject var vm: FirestoreManager
     @State var errorMessage: AppError? = nil
@@ -21,41 +35,139 @@ struct NoteDetailView: View {
         self.isShortListItem = isShortListItem
         self.title = title
         self.entry = entry
-        self._editedTitle = State(initialValue: entry.field1)
+        let plainTitle = NoteDetailView.plainText(from: entry.field1RichText) ?? entry.field1
+        self._editedTitle = State(initialValue: plainTitle)
+        self._editedCategory = State(initialValue: entry.selectedButton)
+        self._currentPhotoURL = State(initialValue: entry.photoURL)
     }
 
     var body: some View {
         ZStack(alignment: .bottom) {
             ScrollView {
                 VStack(spacing: 20) {
-                    if let urlString = entry.photoURL, let url = URL(string: urlString) {
-                        AsyncImage(url: url) { image in
-                            image.resizable()
-                                .scaledToFill()
-                                .frame(maxWidth: .infinity, maxHeight: 350)
-                                .clipped()
-                                .cornerRadius(30)
-                                .padding(.horizontal)
-                                .shadow(color: Color.black.opacity(0.15), radius: 4, x: 2, y: 2)
-                        } placeholder: {
-                            Color.gray.frame(height: 350)
-                                .cornerRadius(30)
-                                .padding(.horizontal)
+                    if let urlString = currentPhotoURL, let url = URL(string: urlString) {
+                        ZStack(alignment: .bottomTrailing) {
+                            LocalCachedImage(url: url) { image in
+                                image.resizable()
+                                    .scaledToFill()
+                                    .frame(maxWidth: .infinity, maxHeight: 350)
+                                    .clipped()
+                                    .cornerRadius(30)
+                                    .padding(.horizontal)
+                                    .shadow(color: Color.black.opacity(0.15), radius: 4, x: 2, y: 2)
+                            } placeholder: {
+                                Color.gray.frame(height: 350)
+                                    .cornerRadius(30)
+                                    .padding(.horizontal)
+                            }
+
+                            if let contactName = entry.contactName,
+                               !contactName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                ContactInitialsBadge(name: contactName, size: 34)
+                                    .padding(.leading, 28)
+                                    .padding(.top, 20)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                                    .shadow(color: Color.black.opacity(0.12), radius: 2, x: 0, y: 1)
+                            }
+
+                            if isEditing {
+                                Button(action: {
+                                    withAnimation {
+                                        showImageActionButtons.toggle()
+                                    }
+                                }) {
+                                    Image(systemName: "pencil.circle.fill")
+                                        .font(.system(size: 30))
+                                        .foregroundColor(.black)
+                                        .padding(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
+                                        .background(Color.white.opacity(0.9))
+                                        .clipShape(Circle())
+                                }
+                                .overlay(alignment: .top) {
+                                    if showImageActionButtons {
+                                        VStack(spacing: 10) {
+                                            MiniFloatingButton(icon: "wand.and.stars") {
+                                                selectedImageUrl = nil
+                                                showImageSearchSheet = true
+                                            }
+                                            MiniFloatingButton(icon: "photo") {
+                                                showPhotoPicker = true
+                                            }
+                                        }
+                                        // Place the entire (2-button) stack above the pen.
+                                        // Mini button diameter is ~38pt; stack height ≈ 38*2 + 10 spacing = 86.
+                                        // Add ~10pt breathing room between the stack and the pen.
+                                        .offset(y: -96)
+                                    }
+                                }
+                                .padding(.trailing, 22) // keep pen in same place
+                                .padding(.bottom, 30)
+                            }
                         }
+                    } else if let contactName = entry.contactName,
+                              !contactName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        HStack {
+                            ContactInitialsBadge(name: contactName, size: 34)
+                            Text(contactName)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(.black)
+                                .lineLimit(1)
+                            Spacer()
+                        }
+                        .padding(.horizontal)
                     }
 
                     if isEditing {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 10) {
+                                ForEach(categories, id: \.self) { category in
+                                    Button(action: {
+                                        editedCategory = category
+                                    }) {
+                                        Text(category)
+                                            .font(.system(size: 12))
+                                            .foregroundColor(editedCategory == category ? .white : .black)
+                                            .padding(.vertical, 8)
+                                            .padding(.horizontal, 14)
+                                            .background(editedCategory == category ? Color.black : Color.white)
+                                            .clipShape(Capsule())
+                                            .overlay(Capsule().stroke(Color.black, lineWidth: 1))
+                                    }
+                                }
+                            }
+                            .padding(.horizontal)
+                        }
+
                         TextEditor(text: $editedTitle)
-                            .font(.system(size: 20))
+                            .font(.system(size: 14))
                             .padding()
                             .frame(maxWidth: .infinity, minHeight: 200, alignment: .leading)
                             .background(RoundedRectangle(cornerRadius: 10).stroke(Color.gray, lineWidth: 1))
                     } else {
-                        Text(editedTitle)
-                            .font(.system(size: 22))
+                        Group {
+                            if let attributed = NoteDetailView.attributedText(from: entry.field1RichText) {
+                                Text(attributed)
+                            } else {
+                                let attributed = (try? AttributedString(markdown: editedTitle)) ?? AttributedString(editedTitle)
+                                Text(attributed)
+                            }
+                        }
+                        .font(.system(size: 16))
+                        .padding(.horizontal)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+
+                    if let description = entry.linkDescription,
+                       !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(description)
+                            .font(.system(size: 14))
+                            .foregroundColor(.gray)
                             .padding(.horizontal)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
+
+                    LinkPreviewList(links: resolvedLinks)
+                        .padding(.top, 8)
                 }
                 .padding(.bottom, 80) // Space for floating buttons
             }
@@ -85,6 +197,44 @@ struct NoteDetailView: View {
             .sheet(item: $errorMessage, content: { message in
                 AppErrorView(errorName: $errorMessage)
             })
+
+            // Photo picker sheet
+            .sheet(isPresented: $showPhotoPicker) {
+                PhotosPicker(selection: $selectedPhotoItem, matching: .images, photoLibrary: .shared()) {
+                    Text("Open Photos")
+                        .foregroundColor(.white)
+                        .padding()
+                        .background(Color.black)
+                        .cornerRadius(30)
+                        .shadow(radius: 5)
+                        .padding(3)
+                }
+            }
+            .onChange(of: selectedPhotoItem) { newItem in
+                Task {
+                    guard let newItem = newItem else { return }
+                    if let data = try? await newItem.loadTransferable(type: Data.self) {
+                        await MainActor.run {
+                            self.photoData = data
+                            self.showPhotoPicker = false
+                            replacePhotoWithLocalData()
+                        }
+                    }
+                }
+            }
+
+            // Image search ("wand") sheet
+            .sheet(isPresented: $showImageSearchSheet, onDismiss: {
+                if let url = selectedImageUrl {
+                    replacePhotoWithRemoteURL(url)
+                }
+            }) {
+                ImageSearchSheet(
+                    textEntry: editedTitle,
+                    selectedImageUrl: $selectedImageUrl,
+                    showSheet: $showImageSearchSheet
+                )
+            }
 
             // Floating Icons (Edit, Share, Delete)
             HStack(spacing: 30) {
@@ -116,13 +266,31 @@ struct NoteDetailView: View {
             .padding(.bottom, 20)
             .background(Color.clear)
         }
-        .navigationBarHidden(!isShortListItem)
+    }
+
+    private var resolvedLinks: [NoteLink] {
+        if let links = entry.links, !links.isEmpty {
+            return links
+        }
+        if let linkURL = entry.linkURL {
+            return [NoteLink(id: linkURL, url: linkURL, title: "Link")]
+        }
+        if let linkURL = extractFirstLink(from: editedTitle) {
+            return [NoteLink(id: linkURL, url: linkURL, title: "Link")]
+        }
+        return []
     }
 
     func saveChanges() {
         let db = Firestore.firestore()
         if let entryId = entry.id {
-            db.collection("yourCollection").document(entryId).updateData(["field1": editedTitle]) { error in
+            var updates: [String: Any] = [
+                "field1": editedTitle,
+                "selectedButton": editedCategory
+            ]
+            updates["field1RichText"] = FieldValue.delete()
+
+            db.collection("yourCollection").document(entryId).updateData(updates) { error in
                 if let error = error {
                     print("Error updating document: \(error)")
                 } else {
@@ -132,6 +300,160 @@ struct NoteDetailView: View {
         } else {
             print("Error: entry.id is nil")
         }
+    }
+
+    private func replacePhotoWithLocalData() {
+        guard let data = photoData else { return }
+        uploadDetailPhoto(data) { result in
+            switch result {
+            case .success(let url):
+                updateEntryPhotoURL(url.absoluteString)
+            case .failure(let error):
+                print("Error uploading new photo: \(error)")
+            }
+        }
+    }
+
+    private func replacePhotoWithRemoteURL(_ rawURL: String) {
+        guard let remoteURL = normalizedRemoteImageURL(from: rawURL) else {
+            // Fall back to using the raw URL directly
+            updateEntryPhotoURL(rawURL)
+            return
+        }
+
+        var request = URLRequest(
+            url: remoteURL,
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            timeoutInterval: 20
+        )
+        request.setValue("image/*,*/*", forHTTPHeaderField: "Accept")
+        request.setValue("Upto/1.0", forHTTPHeaderField: "User-Agent")
+
+        URLSession.shared.dataTask(with: request) { data, _, error in
+            if let error = error {
+                print("Error fetching remote image: \(error)")
+                DispatchQueue.main.async {
+                    self.updateEntryPhotoURL(remoteURL.absoluteString)
+                }
+                return
+            }
+            guard
+                let data,
+                let image = UIImage(data: data),
+                let jpeg = image.jpegData(compressionQuality: 0.85)
+            else {
+                DispatchQueue.main.async {
+                    self.updateEntryPhotoURL(remoteURL.absoluteString)
+                }
+                return
+            }
+
+            self.uploadDetailPhoto(jpeg) { result in
+                switch result {
+                case .success(let uploadedURL):
+                    self.updateEntryPhotoURL(uploadedURL.absoluteString)
+                case .failure:
+                    self.updateEntryPhotoURL(remoteURL.absoluteString)
+                }
+            }
+        }.resume()
+    }
+
+    private func normalizedRemoteImageURL(from rawURL: String) -> URL? {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let url = URL(string: trimmed), url.scheme != nil {
+            return url
+        }
+        if let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) {
+            return URL(string: encoded)
+        }
+        return nil
+    }
+
+    private func uploadDetailPhoto(_ photoData: Data, completion: @escaping (Result<URL, Error>) -> Void) {
+        let storageRef = Storage.storage().reference()
+        let photoRef = storageRef.child("photos/\(UUID().uuidString).jpg")
+
+        photoRef.putData(photoData, metadata: nil) { _, error in
+            if let error = error {
+                completion(.failure(error))
+                return
+            }
+
+            photoRef.downloadURL { url, error in
+                if let error = error {
+                    completion(.failure(error))
+                } else if let url = url {
+                    completion(.success(url))
+                }
+            }
+        }
+    }
+
+    private func updateEntryPhotoURL(_ url: String?) {
+        guard let entryId = entry.id else {
+            print("Error: entry.id is nil")
+            return
+        }
+
+        let db = Firestore.firestore()
+        var updates: [String: Any] = [:]
+        if let url = url {
+            updates["photoURL"] = url
+        } else {
+            updates["photoURL"] = FieldValue.delete()
+        }
+
+        db.collection("yourCollection").document(entryId).updateData(updates) { error in
+            if let error = error {
+                print("Error updating photoURL: \(error)")
+            } else {
+                print("photoURL successfully updated")
+            }
+        }
+
+        currentPhotoURL = url
+    }
+
+    func extractFirstLink(from text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else {
+            return nil
+        }
+
+        let range = NSRange(trimmed.startIndex..., in: trimmed)
+        guard let match = detector.firstMatch(in: trimmed, options: [], range: range),
+              let urlRange = Range(match.range, in: trimmed) else {
+            return nil
+        }
+
+        return String(trimmed[urlRange])
+    }
+
+    static func attributedText(from base64: String?) -> AttributedString? {
+        guard let base64 = base64,
+              let data = Data(base64Encoded: base64),
+              let nsAttr = try? NSAttributedString(
+                data: data,
+                options: [.documentType: NSAttributedString.DocumentType.rtf],
+                documentAttributes: nil
+              ) else {
+            return nil
+        }
+        return AttributedString(nsAttr)
+    }
+    
+    static func plainText(from base64: String?) -> String? {
+        guard let base64 = base64,
+              let data = Data(base64Encoded: base64),
+              let nsAttr = try? NSAttributedString(
+                data: data,
+                options: [.documentType: NSAttributedString.DocumentType.rtf],
+                documentAttributes: nil
+              ) else {
+            return nil
+        }
+        return nsAttr.string
     }
 
     func deleteEntry(_ entry: NoteEntry) {
@@ -286,6 +608,23 @@ struct FloatingButton: View {
                 .font(.system(size: 30))
                 .foregroundColor(.black)
                 .padding()
+                .background(Color.white.opacity(0.9))
+                .clipShape(Circle())
+                .shadow(radius: 5)
+        }
+    }
+}
+
+struct MiniFloatingButton: View {
+    var icon: String
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 18))
+                .foregroundColor(.black)
+                .padding(10)
                 .background(Color.white.opacity(0.9))
                 .clipShape(Circle())
                 .shadow(radius: 5)

@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "Upto Notes",
+  "description": "Add conversation notes to Upto from Chrome.",
+  "version": "1.1.1",
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Upto Notes"
+  },
+  "permissions": ["storage", "identity", "tabs", "activeTab", "scripting"],
+  "host_permissions": [
+    "https://accounts.google.com/*",
+    "https://*.googleapis.com/*",
+    "https://*.firebaseapp.com/*",
+    "https://*.firebaseio.com/*",
+    "https://*.firebasestorage.googleapis.com/*",
+    "https://*.googleusercontent.com/*"
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'"
+  },
+  "oauth2": {
+    "client_id": "882462184744-f5d1r6v49154rno2ketdk1padu407b98.apps.googleusercontent.com",
+    "scopes": [
+      "openid",
+      "email",
+      "profile"
+    ]
+  }
+}

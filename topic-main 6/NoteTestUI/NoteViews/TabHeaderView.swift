@@ -15,63 +15,69 @@ enum Tab {
 struct TabHeaderView: View {
     @Binding var selectedTab: Tab
     @Binding var notesAddedCount: Int  // <-- Add this line to accept the count
-    @State private var showProfile = false
+    var showsBack: Bool = false
+    var onBack: () -> Void = {}
     
     
 
     var body: some View {
-        HStack() {
-            Spacer()
-            Button(action: {
-                selectedTab = .add
-            }) {
-                Text("Add")
-                    .font(selectedTab == .add ? .headline.bold() : .headline) // Use bold font for the selected tab
-                    .foregroundColor(selectedTab == .add ? .black : .gray) // Change selected tab text color to black
-                    .underline(selectedTab == .add, color: .black) // Underline the selected tab with black color
-            }
-
-            Button(action: {
-                selectedTab = .view
-                notesAddedCount = 0
-            }) {
-                Text("View")
-                    .font(selectedTab == .view ? .headline.bold() : .headline) // Use bold font for the selected tab
-                    .foregroundColor(selectedTab == .view ? .black : .gray) // Change selected tab text color to black
-                    .underline(selectedTab == .view, color: .black) // Underline the selected tab with black color
-                if notesAddedCount > 0 {
-                    Text("\(notesAddedCount)")
-                        .font(.caption)
-                        .foregroundColor(.white)
-                        .padding(5)
-                        .background(Circle().fill(Color.black))
+        ZStack {
+            HStack {
+                if showsBack {
+                    Button(action: onBack) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundColor(.black)
+                            .padding(.leading, 4)
+                            .frame(width: 44, height: 30, alignment: .leading)
+                    }
+                } else {
+                    Color.clear
+                        .frame(width: 44, height: 30)
+                }
+                
+                Spacer()
+                
+                // Login Head Icon Button
+                NavigationLink(destination: Profile()) {
+                    Image(systemName: "person.crop.circle") // Using a system icon for the profile
+                        .font(.system(size: 30)) // Change the size as needed
+                        .foregroundColor(.black) // Set the color you prefer
                 }
             }
             
-            Spacer() // Pushes everything to the left
+            HStack(spacing: 16) {
+                Button(action: {
+                    selectedTab = .add
+                }) {
+                    Text("Add")
+                        .font(selectedTab == .add ? .headline.bold() : .headline)
+                        .foregroundColor(selectedTab == .add ? .black : .gray)
+                        .underline(selectedTab == .add, color: .black)
+                }
 
-                       // Login Head Icon Button
-                       Button(action: {
-                            // Action for when the profile icon is tapped
-                          showProfile = true
-                           
-                       }) {
-                           Image(systemName: "person.crop.circle") // Using a system icon for the profile
-                               .font(.system(size: 30)) // Change the size as needed
-                               .foregroundColor(.black) // Set the color you prefer
-                       }
-            
-            
-            NavigationLink(destination: Profile(), isActive: $showProfile) {
-                            EmptyView()
-                        }
-                        .hidden()
-            
+                Button(action: {
+                    selectedTab = .view
+                    notesAddedCount = 0
+                }) {
+                    Text("View")
+                        .font(selectedTab == .view ? .headline.bold() : .headline)
+                        .foregroundColor(selectedTab == .view ? .black : .gray)
+                        .underline(selectedTab == .view, color: .black)
+                    if notesAddedCount > 0 {
+                        Text("\(notesAddedCount)")
+                            .font(.caption)
+                            .foregroundColor(.white)
+                            .padding(5)
+                            .background(Circle().fill(Color.black))
+                    }
+                }
+            }
         }
         .padding(.horizontal)
         .padding(.top, 20)
         .padding(.bottom, 10) // Increase bottom padding to add more space between tab selection and buttons
-        .animation(.easeInOut)
+        .animation(.easeInOut, value: selectedTab)
     }
 }
 

@@ -12,5 +12,13 @@
 	<array>
 		<string>applinks:conversationnotes-e34b2.web.app</string>
 	</array>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.com.conversationnotes.topic</string>
+	</array>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)com.conversationnotes.topic</string>
+	</array>
 </dict>
 </plist>
