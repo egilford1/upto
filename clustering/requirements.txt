@@ -1,0 +1,8 @@
+hdbscan
+numpy
+scikit-learn
+google-cloud-firestore
+openai
+fastapi
+uvicorn
+

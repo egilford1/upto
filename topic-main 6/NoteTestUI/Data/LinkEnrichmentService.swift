@@ -24,7 +24,7 @@ actor LinkEnrichmentService {
         inFlight.insert(docId)
 
         Task {
-            defer { Task { await self.markFinished(docId) } }
+            defer { self.markFinished(docId) }
             await self.enrichDocument(documentId: docId, userId: userId, existing: entry, urlString: urlString)
         }
     }

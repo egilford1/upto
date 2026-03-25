@@ -12,6 +12,9 @@
     <array>
         <string>whatsapp</string>
     </array>
+    
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>Upto uses your location to group notes by trips and places, helping you reflect on where you were when you saved them.</string>
 
     <key>CFBundleURLTypes</key>
     <array>

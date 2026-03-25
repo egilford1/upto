@@ -12,7 +12,6 @@ struct TimeFrameSlider: View {
                 GeometryReader { geometry in
                     Path { path in
                         let dotWidth: CGFloat = 10
-                        let dotHeight: CGFloat = 10
                         let startPoint = CGPoint(x: geometry.frame(in: .local).minX + dotWidth/2, y: geometry.frame(in: .local).midY)
                         let endPoint = CGPoint(x: geometry.frame(in: .local).maxX - dotWidth/2, y: geometry.frame(in: .local).midY)
 

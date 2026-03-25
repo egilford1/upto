@@ -57,12 +57,18 @@ struct ToolbarButtons: View {
     
     private var fetchImageButton: some View {
         Button(action: {
-            if firstTimeClicked || textEntry.isEmpty {
+            if firstTimeClicked && !textEntry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 isTextEditorFocused = false
                 showFirstTimeInfo = true
                 firstTimeClicked = false
             } else {
-                viewModel.fetchImageData(query: textEntry)
+                if firstTimeClicked {
+                    firstTimeClicked = false
+                }
+                let q = textEntry.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !q.isEmpty {
+                    viewModel.fetchImageData(query: textEntry)
+                }
                 showImageCarousel = true
             }
         }) {

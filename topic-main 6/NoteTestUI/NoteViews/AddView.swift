@@ -6,7 +6,10 @@ import FirebaseStorage
 import PhotosUI
 
 struct AddView: View {
-    let buttons: [String] = ["Story", "To Do", "Idea", "Media", "Games"]
+    @AppStorage(CategoryStore.customCategoryDefaultsKey) private var customCategoryName: String = ""
+    private var categoryButtons: [String] { CategoryStore.addCategories(custom: customCategoryName) }
+    @State private var showCustomCategorySheet: Bool = false
+    
     let timeFrames: [String] = ["One week", "One month", "One year"]
     @State private var fetchedImageUrls: [String] = [] // Add this to store image URLs
     @Binding var selectedTab: Tab
@@ -14,6 +17,7 @@ struct AddView: View {
     @Binding var showOnboarding: Bool
     @StateObject var viewModel = ImageSearchViewModel()
     @EnvironmentObject var sharePayload: SharePayloadStore
+    @StateObject private var locationService = LocationService()
     
     @State private var selectedButton: String = "Story"
     @State private var textEntry: String = ""
@@ -306,7 +310,7 @@ var body: some View {
                             
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 10) {
-                                    ForEach(buttons, id: \.self) { buttonTitle in
+                                    ForEach(categoryButtons, id: \.self) { buttonTitle in
                                         Button(action: {
                                             selectedButton = buttonTitle
                                         }) {
@@ -322,6 +326,21 @@ var body: some View {
                                         .padding(2)
                                         .padding(.top, 8)
                                     }
+                                    
+                                    Button(action: {
+                                        showCustomCategorySheet = true
+                                    }) {
+                                        Text("+ Category")
+                                            .font(.system(size: 10))
+                                            .foregroundColor(.black)
+                                            .padding(.vertical, 10)
+                                            .padding(.horizontal, 18)
+                                            .background(Color.white)
+                                            .clipShape(Capsule())
+                                            .overlay(Capsule().stroke(Color.black, lineWidth: 2))
+                                    }
+                                    .padding(2)
+                                    .padding(.top, 8)
                                 }
                                 .padding(.vertical, 4)
                             }
@@ -424,6 +443,14 @@ var body: some View {
                     selectContactName(selected)
                 }
             }
+            .sheet(isPresented: $showCustomCategorySheet, onDismiss: {
+                isTextEditorFocused = true
+            }) {
+                CustomCategoryEditorSheet(existingName: customCategoryName, reserved: CategoryStore.baseViewCategories) { name in
+                    customCategoryName = name
+                    selectedButton = name
+                }
+            }
             .sheet(item: $linkEditorContext) { context in
                 LinkEditorSheet(context: context, onCancel: {
                     if let url = context.url, !url.isEmpty, context.isURLReadOnly {
@@ -470,6 +497,7 @@ var body: some View {
             .onAppear {
                 applySharePayloadIfNeeded()
                 loadRecentContactNames()
+                locationService.requestWhenInUseIfNeeded()
             }
             .onChange(of: sharePayload.payload) { _ in
                 applySharePayloadIfNeeded()
@@ -820,13 +848,17 @@ var body: some View {
     }
     
     func handleImageSearchTap() {
-        if firstTimeClicked || textEntry.isEmpty {
+        if firstTimeClicked && !textEntry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             isTextEditorFocused = false
             showFirstTimeInfo = true
             firstTimeClicked = false
-        } else {
-            showImageSearchSheet = true
+            return
         }
+        if firstTimeClicked {
+            firstTimeClicked = false
+        }
+        isTextEditorFocused = false
+        showImageSearchSheet = true
     }
     
     func handleInfoTap() {
@@ -965,7 +997,7 @@ var body: some View {
         var data: [String: Any] = [
             "userId": user.uid,
             "field1": finalText,
-            "selectedButton": selectedButton ?? "None",
+            "selectedButton": selectedButton,
             "timeFrame": selectedTimeFrameForStorage,
             "createdAt": FieldValue.serverTimestamp()  // Set server timestamp
         ]
@@ -1000,6 +1032,15 @@ var body: some View {
         if let contactName = selectedContactName?.trimmingCharacters(in: .whitespacesAndNewlines),
            !contactName.isEmpty {
             data["contactName"] = contactName
+        }
+        
+        if let location = locationService.lastLocation {
+            data["location"] = GeoPoint(
+                latitude: location.coordinate.latitude,
+                longitude: location.coordinate.longitude
+            )
+            data["locationAccuracyM"] = location.horizontalAccuracy
+            data["locationRecordedAt"] = Timestamp(date: location.timestamp)
         }
         
         

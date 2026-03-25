@@ -58,11 +58,23 @@ struct StoryCard: View {
                 .frame(width: 134, height: 40, alignment: .leading)
 
             // Favorite Icon
-            Image(systemName: isFavorited ? "heart.fill" : "heart")
-                .foregroundColor(isFavorited ? .black : .gray)
-                .onTapGesture(perform: onFavorite)
-                .padding([.bottom, .trailing], 5)
-                .frame(width: 134, alignment: .trailing)
+            HStack {
+                if entry.manuallyAssigned == true {
+                    Image(systemName: "anchor.fill")
+                        .foregroundColor(.black.opacity(0.65))
+                        .font(.system(size: 12, weight: .semibold))
+                        .padding(.leading, 8)
+                }
+                
+                Spacer()
+                
+                Image(systemName: isFavorited ? "heart.fill" : "heart")
+                    .foregroundColor(isFavorited ? .black : .gray)
+                    .onTapGesture(perform: onFavorite)
+                    .padding(.trailing, 5)
+            }
+            .padding(.bottom, 5)
+            .frame(width: 134)
         }
         .background(Color.white)
         .cornerRadius(15)

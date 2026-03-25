@@ -1,0 +1,50 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwnerByUserIdField() {
+      return isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    function isOwnerByUserIdFieldOnCreate() {
+      return isSignedIn() && request.resource.data.userId == request.auth.uid;
+    }
+
+    // Notes
+    match /yourCollection/{noteId} {
+      allow create: if isOwnerByUserIdFieldOnCreate();
+      allow read, update, delete: if isOwnerByUserIdField();
+    }
+
+    // ShortList folders (legacy confirmed grouping)
+    match /ShortList/{userId} {
+      allow read, write: if isSignedIn() && request.auth.uid == userId;
+
+      match /Name/{folderId} {
+        allow read, write: if isSignedIn() && request.auth.uid == userId;
+      }
+    }
+
+    // New cluster system
+    match /users/{userId} {
+      allow read, write: if isSignedIn() && request.auth.uid == userId;
+
+      match /clusters/{clusterId} {
+        allow read, write: if isSignedIn() && request.auth.uid == userId;
+      }
+
+      match /nudges/{nudgeId} {
+        allow read, write: if isSignedIn() && request.auth.uid == userId;
+      }
+
+      match /clusteringState/{stateId} {
+        allow read, write: if isSignedIn() && request.auth.uid == userId;
+      }
+    }
+  }
+}
+

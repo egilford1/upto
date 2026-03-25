@@ -17,7 +17,8 @@ struct ViewTab: View {
     @Binding var selectedTab: Tab
     @Binding var selectedDetailEntry: NoteEntry?
     @Binding var isShowingDetail: Bool
-    let categories: [String] = ["Story", "To Do", "Idea", "Media", "Games", "Other"]
+    @AppStorage(CategoryStore.customCategoryDefaultsKey) private var customCategoryName: String = ""
+    private var categories: [String] { CategoryStore.viewCategories(custom: customCategoryName) }
     let placeholderText = "Add more notes here"
     let minCardsToShow = 3
     @AppStorage("signIn") var isSignIn: Bool = false
@@ -62,6 +63,23 @@ struct ViewTab: View {
                     TimeFrameSelectionView(selectedTimeFrame: $selectedTimeFrame)
                     
                     VStack(alignment: .leading, spacing: 15) {
+                        let collections = (firestoreManager.confirmedClusters + firestoreManager.autoSemanticClusters)
+                            .sorted { (a, b) in
+                                let ad = a.lastNoteAt?.dateValue() ?? Date.distantPast
+                                let bd = b.lastNoteAt?.dateValue() ?? Date.distantPast
+                                return ad > bd
+                            }
+                        
+                        if !collections.isEmpty {
+                            CollectionsCarouselView(
+                                title: "Collections",
+                                clusters: collections,
+                                entries: firestoreManager.entries,
+                                firestoreManager: firestoreManager
+                            )
+                            .padding(.top, 6)
+                        }
+                        
                         if !firestoreManager.shortlist.isEmpty {
                             ShortlistView(shortlist: $firestoreManager.shortlist,isSavedShortList: $isSavedShortlist,name: $name,showNameChange: $showNameChange) {
                                 let ids = firestoreManager.shortlist.map { $0.id ?? "" }

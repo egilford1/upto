@@ -11,18 +11,34 @@ import SwiftUI
 struct OnboardingView: View {
     @Binding var hasCompletedOnboarding: Bool
     @Binding var showOnboarding: Bool
+
     var body: some View {
-        TabView {
-            OnboardingAddNote()
-            OnboardingNoteCategories()
-            OnboardingNoteBoost()
-            OnboardingNoteImages()
-            OnboardingNoteDone()
-            OnboardingGetStarted(hasCompletedOnboarding: $hasCompletedOnboarding, showOnboarding: $showOnboarding)
+        ZStack(alignment: .topTrailing) {
+            TabView {
+                OnboardingAddNote()
+                OnboardingNoteCategories()
+                OnboardingNoteBoost()
+                OnboardingNoteImages()
+                OnboardingNoteDone()
+                OnboardingGetStarted(hasCompletedOnboarding: $hasCompletedOnboarding, showOnboarding: $showOnboarding)
+            }
+            .tabViewStyle(PageTabViewStyle(indexDisplayMode: .always))
+            .indexViewStyle(PageIndexViewStyle(backgroundDisplayMode: .always))
+
+            Button {
+                hasCompletedOnboarding = true
+                showOnboarding = false
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 28))
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close")
+            .padding(.top, 12)
+            .padding(.trailing, 16)
         }
-        .tabViewStyle(PageTabViewStyle(indexDisplayMode: .always))
-        .indexViewStyle(PageIndexViewStyle(backgroundDisplayMode: .always))
-        
     }
 }
 

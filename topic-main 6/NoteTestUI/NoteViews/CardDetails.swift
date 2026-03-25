@@ -16,8 +16,11 @@ struct NoteDetailView: View {
     @State private var isEditing = false
     @State private var editedTitle: String
     @State private var editedCategory: String
+    @State private var selectedConfirmedClusterId: String?
     @State private var showNameChange = false
-    private let categories: [String] = ["Story", "To Do", "Idea", "Media", "Games", "Other"]
+    @AppStorage(CategoryStore.customCategoryDefaultsKey) private var customCategoryName: String = ""
+    private var categories: [String] { CategoryStore.viewCategories(custom: customCategoryName) }
+    @State private var showCustomCategorySheet: Bool = false
 
     // Image editing state
     @State private var currentPhotoURL: String?
@@ -39,6 +42,7 @@ struct NoteDetailView: View {
         self._editedTitle = State(initialValue: plainTitle)
         self._editedCategory = State(initialValue: entry.selectedButton)
         self._currentPhotoURL = State(initialValue: entry.photoURL)
+        self._selectedConfirmedClusterId = State(initialValue: entry.confirmedClusterId)
     }
 
     var body: some View {
@@ -134,8 +138,27 @@ struct NoteDetailView: View {
                                             .overlay(Capsule().stroke(Color.black, lineWidth: 1))
                                     }
                                 }
+                                
+                                Button(action: {
+                                    showCustomCategorySheet = true
+                                }) {
+                                    Text("+ Category")
+                                        .font(.system(size: 12))
+                                        .foregroundColor(.black)
+                                        .padding(.vertical, 8)
+                                        .padding(.horizontal, 14)
+                                        .background(Color.white)
+                                        .clipShape(Capsule())
+                                        .overlay(Capsule().stroke(Color.black, lineWidth: 1))
+                                }
                             }
                             .padding(.horizontal)
+                        }
+                        .sheet(isPresented: $showCustomCategorySheet) {
+                            CustomCategoryEditorSheet(existingName: customCategoryName, reserved: CategoryStore.baseViewCategories) { name in
+                                customCategoryName = name
+                                editedCategory = name
+                            }
                         }
 
                         TextEditor(text: $editedTitle)
@@ -143,6 +166,46 @@ struct NoteDetailView: View {
                             .padding()
                             .frame(maxWidth: .infinity, minHeight: 200, alignment: .leading)
                             .background(RoundedRectangle(cornerRadius: 10).stroke(Color.gray, lineWidth: 1))
+                        
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Confirmed cluster")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(.black)
+                            
+                            Menu {
+                                Button("None") {
+                                    selectedConfirmedClusterId = nil
+                                }
+                                
+                                if !vm.confirmedClusters.isEmpty {
+                                    ForEach(vm.confirmedClusters, id: \.id) { cluster in
+                                        Button(cluster.label ?? "Untitled") {
+                                            selectedConfirmedClusterId = cluster.id
+                                        }
+                                    }
+                                }
+                            } label: {
+                                HStack {
+                                    Text(
+                                        vm.confirmedClusters.first(where: { $0.id == selectedConfirmedClusterId })?.label
+                                        ?? "None"
+                                    )
+                                    .foregroundColor(.black)
+                                    Spacer()
+                                    Image(systemName: "chevron.down")
+                                        .foregroundColor(.gray)
+                                }
+                                .padding(12)
+                                .background(RoundedRectangle(cornerRadius: 10).stroke(Color.gray.opacity(0.6), lineWidth: 1))
+                            }
+                            
+                            if selectedConfirmedClusterId != nil {
+                                Text("This note will be anchored and won't move automatically.")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(.gray)
+                            }
+                        }
+                        .padding(.horizontal)
                     } else {
                         Group {
                             if let attributed = NoteDetailView.attributedText(from: entry.field1RichText) {
@@ -289,6 +352,17 @@ struct NoteDetailView: View {
                 "selectedButton": editedCategory
             ]
             updates["field1RichText"] = FieldValue.delete()
+            
+            if let confirmedId = selectedConfirmedClusterId, !confirmedId.isEmpty {
+                updates["manuallyAssigned"] = true
+                updates["confirmedClusterId"] = confirmedId
+                updates["autoSemanticClusterId"] = FieldValue.delete()
+                updates["autoSemanticScore"] = FieldValue.delete()
+            } else {
+                // Return to the automatic clustering pool.
+                updates["manuallyAssigned"] = false
+                updates["confirmedClusterId"] = FieldValue.delete()
+            }
 
             db.collection("yourCollection").document(entryId).updateData(updates) { error in
                 if let error = error {
@@ -563,8 +637,6 @@ struct NoteDetailView: View {
 
         
        
-        let deepLink = "conversationnotes://add?title=\(encodedTitle)&imageUrl=\(encodedImageUrl)"
-
         // Encode entry ID for web link
         let entryIDEncoded = (entry.id ?? "unknown").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "unknown"
         let webLink = "https://conversationnotes-e34b2.web.app?id=\(entryIDEncoded)"
