@@ -20,13 +20,35 @@ service cloud.firestore {
       allow read, update, delete: if isOwnerByUserIdField();
     }
 
-    // ShortList folders (legacy confirmed grouping)
+    // User-created collections (saved note groups). Legacy ShortList kept for read/migration.
+    match /Collections/{userId} {
+      allow read, write: if isSignedIn() && request.auth.uid == userId;
+
+      match /Name/{folderId} {
+        allow read, write: if isSignedIn() && request.auth.uid == userId;
+      }
+    }
+
     match /ShortList/{userId} {
       allow read, write: if isSignedIn() && request.auth.uid == userId;
 
       match /Name/{folderId} {
         allow read, write: if isSignedIn() && request.auth.uid == userId;
       }
+    }
+
+    // Ephemeral bundles for WhatsApp / universal-link collection shares.
+    // Clients may create; only Cloud Functions (Admin SDK) read. Do not require `createdAt` in
+    // predicate — FieldValue.serverTimestamp() is often invisible to rules as a real timestamp.
+    match /sharedCollectionBundles/{shareId} {
+      allow create: if isSignedIn()
+        && request.resource.data.ownerUserId == request.auth.uid
+        && request.resource.data.title is string
+        && request.resource.data.title.size() <= 500
+        && request.resource.data.noteIds is list
+        && request.resource.data.noteIds.size() > 0
+        && request.resource.data.noteIds.size() <= 50;
+      allow read, update, delete: if false;
     }
 
     // New cluster system

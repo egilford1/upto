@@ -7,34 +7,61 @@
 
 import Foundation
 import SwiftUI
+import UIKit
+import PhotosUI
 import Firebase
 import FirebaseCore
 import GoogleSignIn
 import FirebaseAuth
 import FirebaseFirestore
 import FirebaseFunctions
+import FirebaseStorage
 
 struct Profile: View {
     @Environment(\.presentationMode) var presentationMode
     @AppStorage("signIn") var isSignIn: Bool = false
+    @AppStorage(ProfilePhotoStorageKey.url) private var profilePhotoURL: String = ""
     
     @State private var isTriggeringClustering = false
     @State private var triggerResultText: String?
+    @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var isUploadingProfilePhoto = false
     
     var body: some View {
-        
-
         VStack {
             Spacer()
             
             // Logo and Title
             VStack(spacing: 22) {
-                // Replace "dot.circle.fill" with your logo image
-                Image(systemName: "dot.circle.fill")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 80, height: 80)
+                ProfileCircleAvatar(urlString: profilePhotoURL, size: 80)
                     .padding(.bottom, -15)
+                
+                PhotosPicker(selection: $selectedPhotoItem, matching: .images, photoLibrary: .shared()) {
+                    HStack(spacing: 6) {
+                        if isUploadingProfilePhoto {
+                            ProgressView()
+                                .scaleEffect(0.85)
+                        }
+                        Text(isUploadingProfilePhoto ? "Uploading…" : "Choose profile photo")
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .background(Color.black)
+                    .cornerRadius(22)
+                }
+                .disabled(isUploadingProfilePhoto)
+                .onChange(of: selectedPhotoItem) { newItem in
+                    Task {
+                        guard let newItem else { return }
+                        guard let data = try? await newItem.loadTransferable(type: Data.self) else { return }
+                        await MainActor.run {
+                            uploadProfilePhoto(data: data)
+                            selectedPhotoItem = nil
+                        }
+                    }
+                }
                 
                 VStack(spacing: 0) {
                     Text("UPTO")
@@ -100,15 +127,14 @@ struct Profile: View {
             
             Spacer()
         }
-        Spacer()
-            .navigationBarTitle("", displayMode: .inline) // Set the title of the sign-out screen
-                        .navigationBarBackButtonHidden(true) // Hide the default back button
-                        .navigationBarItems(leading: Button(action: {
-                            self.presentationMode.wrappedValue.dismiss() // Action to dismiss the view
-                        }) {
-                            Image(systemName: "chevron.left") // Custom back arrow icon
-                                .foregroundColor(.black) // Set the color of the back arrow
-                        })
+        .navigationBarTitle("", displayMode: .inline)
+        .navigationBarBackButtonHidden(true)
+        .navigationBarItems(leading: Button(action: {
+            self.presentationMode.wrappedValue.dismiss()
+        }) {
+            Image(systemName: "chevron.left")
+                .foregroundColor(.black)
+        })
     }
 
 
@@ -116,6 +142,7 @@ struct Profile: View {
         do {
             try Auth.auth().signOut()
             print("Signoutpart1a")
+            profilePhotoURL = ""
             UserDefaults.standard.set(false, forKey: "signIn") // Update sign-in status
             // Optionally, navigate away from the profile page after signing out
             print("Signoutpart1b")
@@ -161,8 +188,11 @@ struct Profile: View {
                     if let error = error {
                         print("Error deleting user account: \(error)")
                     } else {
-                        UserDefaults.standard.set(false, forKey: "signIn") // Update sign-in status
-                        presentationMode.wrappedValue.dismiss() // Dismiss the profile view
+                        DispatchQueue.main.async {
+                            UserDefaults.standard.set(false, forKey: "signIn")
+                            profilePhotoURL = ""
+                            presentationMode.wrappedValue.dismiss()
+                        }
                     }
                 }
                 print("change to false after deleting")
@@ -174,6 +204,50 @@ struct Profile: View {
 }
 
 extension Profile {
+    fileprivate func uploadProfilePhoto(data: Data) {
+        guard let uid = Auth.auth().currentUser?.uid else { return }
+        guard let jpeg = Self.jpegDataForProfileUpload(from: data) else { return }
+        isUploadingProfilePhoto = true
+        let ref = Storage.storage().reference().child("profilePhotos/\(uid).jpg")
+        ref.putData(jpeg, metadata: nil) { _, error in
+            if let error = error {
+                DispatchQueue.main.async {
+                    isUploadingProfilePhoto = false
+                    print("profile photo upload error: \(error.localizedDescription)")
+                }
+                return
+            }
+            ref.downloadURL { url, error in
+                DispatchQueue.main.async {
+                    isUploadingProfilePhoto = false
+                    if let url {
+                        profilePhotoURL = url.absoluteString
+                    } else if let error {
+                        print("profile photo downloadURL error: \(error.localizedDescription)")
+                    }
+                }
+            }
+        }
+    }
+    
+    fileprivate static func jpegDataForProfileUpload(from data: Data, maxDimension: CGFloat = 720) -> Data? {
+        guard let image = UIImage(data: data) else { return nil }
+        let size = image.size
+        let maxSide = max(size.width, size.height)
+        let scaled: UIImage
+        if maxSide <= maxDimension {
+            scaled = image
+        } else {
+            let s = maxDimension / maxSide
+            let newSize = CGSize(width: floor(size.width * s), height: floor(size.height * s))
+            let renderer = UIGraphicsImageRenderer(size: newSize)
+            scaled = renderer.image { _ in
+                image.draw(in: CGRect(origin: .zero, size: newSize))
+            }
+        }
+        return scaled.jpegData(compressionQuality: 0.85)
+    }
+    
     func triggerClustering() {
         guard Auth.auth().currentUser != nil else {
             triggerResultText = "Not signed in."

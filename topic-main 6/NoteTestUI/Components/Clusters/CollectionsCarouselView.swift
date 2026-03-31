@@ -3,12 +3,28 @@ import Foundation
 import FirebaseFirestore
 import FirebaseAuth
 
+/// Clusters that still have at least one note in `entries` (confirmed vs auto-semantic id).
+func uptoClustersHavingNotes(_ clusters: [UptoCluster], entries: [NoteEntry]) -> [UptoCluster] {
+    clusters.filter { cluster in
+        let clusterId = cluster.id ?? ""
+        guard !clusterId.isEmpty else { return false }
+        if cluster.type == "confirmed" {
+            return entries.contains { $0.confirmedClusterId == clusterId }
+        }
+        return entries.contains { $0.autoSemanticClusterId == clusterId }
+    }
+}
+
 struct CollectionsCarouselView: View {
     let title: String
     let clusters: [UptoCluster]
     let entries: [NoteEntry]
     let firestoreManager: FirestoreManager
-    
+    @AppStorage(ViewNotesSortOption.appStorageKey) private var sortOptionRaw: String = ViewNotesSortOption.boosted.rawValue
+    private var sortMode: ViewNotesSortOption {
+        ViewNotesSortOption(rawValue: sortOptionRaw) ?? .boosted
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("| \(title)")
@@ -43,10 +59,93 @@ struct CollectionsCarouselView: View {
     }
     
     private func notesForCluster(_ cluster: UptoCluster, clusterId: String, entries: [NoteEntry]) -> [NoteEntry] {
+        let filtered: [NoteEntry]
         if cluster.type == "confirmed" {
-            return entries.filter { $0.confirmedClusterId == clusterId }
+            filtered = entries.filter { $0.confirmedClusterId == clusterId }
+        } else {
+            filtered = entries.filter { $0.autoSemanticClusterId == clusterId }
         }
-        return entries.filter { $0.autoSemanticClusterId == clusterId }
+        return sortedNoteEntries(filtered, mode: sortMode)
+    }
+}
+
+// MARK: - User-saved collections (Firestore `Collections/{uid}/Name/*`)
+
+struct UserSavedCollectionsCarouselsView: View {
+    let folders: [ShortListItem]
+    @ObservedObject var firestoreManager: FirestoreManager
+    var sortMode: ViewNotesSortOption
+    @Binding var shortlist: [NoteEntry]
+    var onToggleFavorite: (NoteEntry) -> Void
+    var onShareCollection: (_ title: String, _ noteIds: [String]) -> Void = { _, _ in }
+
+    private var orderedFolders: [ShortListItem] {
+        folders.filter { !($0.id ?? "").isEmpty }
+            .filter { !firestoreManager.resolvedOrderedNotes(for: $0, sortMode: sortMode).isEmpty }
+            .sorted { $0.createdAt.dateValue() > $1.createdAt.dateValue() }
+    }
+
+    var body: some View {
+        ForEach(orderedFolders) { folder in
+            UserSavedCollectionCarouselRow(
+                title: folder.id ?? "Collection",
+                notes: firestoreManager.resolvedOrderedNotes(for: folder, sortMode: sortMode),
+                shortlist: $shortlist,
+                onToggleFavorite: onToggleFavorite,
+                onShare: {
+                    let fromDoc = folder.noteIds ?? []
+                    let resolved = fromDoc.isEmpty
+                        ? firestoreManager.resolvedOrderedNotes(for: folder, sortMode: sortMode).compactMap(\.id)
+                        : fromDoc
+                    onShareCollection(folder.id ?? "Collection", resolved)
+                }
+            )
+        }
+    }
+}
+
+private struct UserSavedCollectionCarouselRow: View {
+    let title: String
+    let notes: [NoteEntry]
+    @Binding var shortlist: [NoteEntry]
+    var onToggleFavorite: (NoteEntry) -> Void
+    var onShare: () -> Void = {}
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("| \(title)")
+                    .font(.headline)
+                Spacer()
+                Button(action: onShare) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundColor(.black.opacity(0.55))
+                }
+            }
+            .padding([.leading, .top])
+            .padding(.trailing)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(notes, id: \.id) { entry in
+                        NavigationLink(
+                            destination: NoteDetailView(isShortListItem: true, title: title, entry: entry)
+                                .navigationBarHidden(true)
+                        ) {
+                            StoryCard(entry: entry, isFavorited: shortlist.contains { $0.id == entry.id }) {
+                                onToggleFavorite(entry)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.top, 4)
+                .padding(.bottom, 4)
+                .padding([.leading, .top, .bottom])
+            }
+        }
+        .background(Color.white)
+        .cornerRadius(8)
     }
 }
 
@@ -107,6 +206,10 @@ struct CollectionNotesView: View {
     let cluster: UptoCluster
     let notes: [NoteEntry]
     let firestoreManager: FirestoreManager
+    @AppStorage(ViewNotesSortOption.appStorageKey) private var sortOptionRaw: String = ViewNotesSortOption.boosted.rawValue
+    private var sortMode: ViewNotesSortOption {
+        ViewNotesSortOption(rawValue: sortOptionRaw) ?? .boosted
+    }
 
     private enum Mode: Hashable {
         case browse
@@ -248,10 +351,13 @@ struct CollectionNotesView: View {
         }
         .onAppear {
             nameDraft = normalizedLabel(cluster.label) ?? ""
-            orderedNotes = applyOrder(noteOrder: cluster.noteOrder, notes: notes)
+            orderedNotes = applyOrder(noteOrder: cluster.noteOrder, notes: notes, sortMode: sortMode)
         }
         .onChange(of: notes) { newNotes in
-            orderedNotes = applyOrder(noteOrder: cluster.noteOrder, notes: newNotes)
+            orderedNotes = applyOrder(noteOrder: cluster.noteOrder, notes: newNotes, sortMode: sortMode)
+        }
+        .onChange(of: sortOptionRaw) { _ in
+            orderedNotes = applyOrder(noteOrder: cluster.noteOrder, notes: notes, sortMode: sortMode)
         }
         .onDisappear {
             flushPendingOrderSave()
@@ -284,7 +390,7 @@ struct CollectionNotesView: View {
         }
     }
 
-    private func applyOrder(noteOrder: [String]?, notes: [NoteEntry]) -> [NoteEntry] {
+    private func applyOrder(noteOrder: [String]?, notes: [NoteEntry], sortMode: ViewNotesSortOption) -> [NoteEntry] {
         var byId: [String: NoteEntry] = [:]
         byId.reserveCapacity(notes.count)
         for note in notes {
@@ -300,16 +406,12 @@ struct CollectionNotesView: View {
             }
         }
 
-        // Append any notes not present in the order list.
         let existing = Set(result.compactMap { $0.id })
-        let remaining = notes
-            .filter { note in
-                guard let id = note.id else { return true }
-                return !existing.contains(id)
-            }
-            .sorted { $0.createdAt.dateValue() > $1.createdAt.dateValue() }
-
-        result.append(contentsOf: remaining)
+        let remaining = notes.filter { note in
+            guard let id = note.id else { return true }
+            return !existing.contains(id)
+        }
+        result.append(contentsOf: sortedNoteEntries(remaining, mode: sortMode))
         return result
     }
 

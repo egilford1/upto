@@ -10,18 +10,80 @@ import SwiftUI
 struct ShortListTabView:View {
     
     @EnvironmentObject var vm:FirestoreManager
-    
+    @AppStorage(ProfilePhotoStorageKey.url) private var profilePhotoURL: String = ""
+    @AppStorage(ViewNotesSortOption.appStorageKey) private var sortOptionRaw: String = ViewNotesSortOption.boosted.rawValue
+    @State private var shareFailureMessage: String?
+    @State private var showShareFailure = false
+    private var sortMode: ViewNotesSortOption {
+        ViewNotesSortOption(rawValue: sortOptionRaw) ?? .boosted
+    }
     
     var body: some View {
         NavigationView {
             VStack {
                
                 ScrollView {
-                    ForEach(vm.allFolders) { folder  in
-                        ShortListCategoryView(category: folder.id!, entries: folder.entries ?? []) { entry in
-                            
+                    VStack(alignment: .leading, spacing: 15) {
+                        let suggestedClusters = uptoClustersHavingNotes(
+                            (vm.confirmedClusters + vm.autoSemanticClusters)
+                                .sorted { (a, b) in
+                                    let ad = a.lastNoteAt?.dateValue() ?? Date.distantPast
+                                    let bd = b.lastNoteAt?.dateValue() ?? Date.distantPast
+                                    return ad > bd
+                                },
+                            entries: vm.entries
+                        )
+                        if !suggestedClusters.isEmpty {
+                            CollectionsCarouselView(
+                                title: "Suggested topics",
+                                clusters: suggestedClusters,
+                                entries: vm.entries,
+                                firestoreManager: vm
+                            )
+                            .padding(.top, 6)
+                        }
+
+                        if vm.allFolders.contains(where: { folder in
+                            !vm.resolvedOrderedNotes(for: folder, sortMode: sortMode).isEmpty
+                        }) {
+                            UserSavedCollectionsCarouselsView(
+                                folders: vm.allFolders,
+                                firestoreManager: vm,
+                                sortMode: sortMode,
+                                shortlist: $vm.shortlist,
+                                onToggleFavorite: { entry in
+                                    withAnimation {
+                                        if let index = vm.shortlist.firstIndex(where: { $0.id == entry.id }) {
+                                            vm.shortlist.remove(at: index)
+                                        } else {
+                                            vm.shortlist.append(entry)
+                                        }
+                                    }
+                                },
+                                onShareCollection: { title, noteIds in
+                                    guard !noteIds.isEmpty else {
+                                        shareFailureMessage = "This collection has no notes to share yet."
+                                        showShareFailure = true
+                                        return
+                                    }
+                                    vm.publishSharedCollectionBundle(title: title, noteIds: noteIds) { result in
+                                        DispatchQueue.main.async {
+                                            switch result {
+                                            case .success(let shareId):
+                                                let enc = shareId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? shareId
+                                                let url = "https://\(SharePayloadStore.shareWebHost)/shared/collection/\(enc)"
+                                                SharePayloadStore.openWhatsApp(message: url)
+                                            case .failure(let error):
+                                                shareFailureMessage = error.localizedDescription
+                                                showShareFailure = true
+                                            }
+                                        }
+                                    }
+                                }
+                            )
                         }
                     }
+                    .padding(.bottom, 8)
                 }
                 
             }
@@ -32,11 +94,17 @@ struct ShortListTabView:View {
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    NavigationLink(destination: Profile()) {
+                        ProfileCircleAvatar(urlString: profilePhotoURL, size: 30)
+                    }
+                    .buttonStyle(.plain)
+                }
                 ToolbarItem(placement: .principal) {
                     Button(action: {
                        
                     }) {
-                        Text("Shortlist")
+                        Text("Collections")
                             .font(.headline.bold())
                             .foregroundColor(.black)
                             .underline(true, color: .black)
@@ -50,6 +118,11 @@ struct ShortListTabView:View {
             .onChange(of: vm.allFolders) { newValue in
                 prefetchImages(from: newValue)
             }
+            .alert("Couldn’t share", isPresented: $showShareFailure, actions: {
+                Button("OK", role: .cancel) {}
+            }, message: {
+                Text(shareFailureMessage ?? "Something went wrong.")
+            })
         }
         
     }

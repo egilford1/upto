@@ -3,6 +3,32 @@
     "rules": "firestore.rules",
     "indexes": "firestore.indexes.json"
   },
+  "hosting": {
+    "public": "public",
+    "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
+    "headers": [
+      {
+        "source": "/.well-known/apple-app-site-association",
+        "headers": [{ "key": "Content-Type", "value": "application/json" }]
+      }
+    ],
+    "redirects": [
+      {
+        "source": "/favicon.ico",
+        "destination": "/upto-site-icon.png",
+        "type": 301
+      }
+    ],
+    "rewrites": [
+      {
+        "source": "/shared/**",
+        "function": {
+          "functionId": "shareNotePage",
+          "region": "europe-west3"
+        }
+      }
+    ]
+  },
   "functions": [
     {
       "source": "functions",

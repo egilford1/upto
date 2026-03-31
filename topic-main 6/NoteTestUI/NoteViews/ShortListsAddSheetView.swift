@@ -116,7 +116,7 @@ struct AppSuccessView:View {
             }  .foregroundStyle(.green)
             .padding(.top)
             
-            Text("Your shortlist successfully saved to Shortlists")
+            Text("Your collection was saved successfully")
                 .multilineTextAlignment(.center)
                 .padding(.top)
             

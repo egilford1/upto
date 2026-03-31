@@ -1,33 +1,54 @@
 import SwiftUI
+import UIKit
+
+enum AppTab: Int, CaseIterable, Hashable {
+    case add = 0
+    case view = 1
+    case collections = 2
+}
+
+extension View {
+    /// Hides the root `TabView` bar until the user engages Notes (see `revealAppTabBar`).
+    fileprivate func notesAppTabBarVisibility(_ revealed: Bool) -> some View {
+        // Keep the modifier shape stable so toggling tab-bar visibility does not
+        // replace the Notes view hierarchy and wipe local composer `@State`.
+        self.toolbar(revealed ? .visible : .hidden, for: .tabBar)
+    }
+}
 
 struct ContentView: View {
-    
-    @EnvironmentObject var firestoreManager:FirestoreManager
+    @Binding var revealAppTabBar: Bool
+    @Binding var selectedAppTab: AppTab
+    @Binding var notesAddedCount: Int
+
+    @EnvironmentObject var firestoreManager: FirestoreManager
     @EnvironmentObject var sharePayload: SharePayloadStore
+    @EnvironmentObject var draftStore: NoteDraftStore
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("hasCompletedOnboarding") var hasCompletedOnboarding: Bool = false
     @State private var showOnboarding = false
-    @State private var notesAddedCount = 0  // <-- Add this line
-    @State private var isShowingNoteDetail = false
-    @State private var noteDetailEntry: NoteEntry? = nil
+    /// Composer (`.add`) vs local draft list (`.drafts`) inside the Add root tab.
+    @Binding var selectedTab: Tab
+    @State private var openDraftRequestId: UUID?
+    /// Drives the Add-tab header Done control (mirrors former keyboard-toolbar gating).
+    @State private var addComposerHeaderDoneEnabled = false
 
-    
-    init() {
-        //this changes the "thumb" that selects between items
+    init(
+        revealAppTabBar: Binding<Bool> = .constant(true),
+        selectedAppTab: Binding<AppTab> = .constant(.add),
+        notesAddedCount: Binding<Int> = .constant(0),
+        selectedTab: Binding<Tab> = .constant(.add)
+    ) {
+        _revealAppTabBar = revealAppTabBar
+        _selectedAppTab = selectedAppTab
+        _notesAddedCount = notesAddedCount
+        _selectedTab = selectedTab
         UISegmentedControl.appearance().selectedSegmentTintColor = .white
-        //and this changes the color for the whole "bar" background
         UISegmentedControl.appearance().backgroundColor = .black
-
-        //this will change the font size
-        UISegmentedControl.appearance().setTitleTextAttributes([.font : UIFont.preferredFont(forTextStyle: .largeTitle)], for: .normal)
-
-        //these lines change the text color for various states
-        UISegmentedControl.appearance().setTitleTextAttributes([.foregroundColor : UIColor.black], for: .selected)
-        UISegmentedControl.appearance().setTitleTextAttributes([.foregroundColor : UIColor.white], for: .normal)
-        
+        UISegmentedControl.appearance().setTitleTextAttributes([.font: UIFont.preferredFont(forTextStyle: .largeTitle)], for: .normal)
+        UISegmentedControl.appearance().setTitleTextAttributes([.foregroundColor: UIColor.black], for: .selected)
+        UISegmentedControl.appearance().setTitleTextAttributes([.foregroundColor: UIColor.white], for: .normal)
     }
-
-    @State private var selectedTab: Tab = .add
-    let timeFrames: [String] = ["Today", "Week", "Month", "Year", "More"] // Declare and initialize the timeFrames array
 
     var body: some View {
         NavigationView {
@@ -36,40 +57,69 @@ struct ContentView: View {
                     TabHeaderView(
                         selectedTab: $selectedTab,
                         notesAddedCount: $notesAddedCount,
-                        showsBack: isShowingNoteDetail,
-                        onBack: {
-                            isShowingNoteDetail = false
-                            noteDetailEntry = nil
+                        showDraftsTab: !draftStore.drafts.isEmpty,
+                        isViewNotesScreen: false,
+                        showsBack: false,
+                        onBack: {},
+                        onSwitchToView: { selectedAppTab = .view },
+                        onSwitchToAdd: {},
+                        viewNotesSort: .constant(.boosted),
+                        addComposerDoneEnabled: addComposerHeaderDoneEnabled,
+                        onAddComposerDone: {
+                            NotificationCenter.default.post(name: .addComposerHeaderDoneRequested, object: nil)
                         }
                     )
-                    
-                    if selectedTab == .view {
-                        ViewTab(
-                            firestoreManager: firestoreManager,
+
+                    ZStack {
+                        AddView(
                             selectedTab: $selectedTab,
-                            selectedDetailEntry: $noteDetailEntry,
-                            isShowingDetail: $isShowingNoteDetail
+                            selectedAppTab: $selectedAppTab,
+                            hasCompletedOnboarding: $hasCompletedOnboarding,
+                            showOnboarding: $showOnboarding,
+                            openDraftRequestId: $openDraftRequestId,
+                            notesAddedCount: $notesAddedCount,
+                            revealAppTabBar: $revealAppTabBar,
+                            headerDoneButtonEnabled: $addComposerHeaderDoneEnabled,
+                            onSwitchToAllNotes: { selectedAppTab = .view }
                         )
-                    } else if selectedTab == .add {
-                        AddView(selectedTab: $selectedTab, hasCompletedOnboarding: $hasCompletedOnboarding, showOnboarding: $showOnboarding, notesAddedCount: $notesAddedCount)
+                        .opacity(selectedTab == .add ? 1 : 0)
+                        .allowsHitTesting(selectedTab == .add)
+                        .accessibilityHidden(selectedTab != .add)
+
+                        DraftsTabView(
+                            selectedTab: $selectedTab,
+                            openDraftRequestId: $openDraftRequestId,
+                            onSwitchToViewNotes: { selectedAppTab = .view }
+                        )
+                        .opacity(selectedTab == .drafts ? 1 : 0)
+                        .allowsHitTesting(selectedTab == .drafts)
+                        .accessibilityHidden(selectedTab != .drafts)
                     }
-                    
+
                     Spacer()
                 }
             }
+            .navigationBarHidden(true)
             .onChange(of: selectedTab) { newTab in
-                if newTab != .view {
-                    isShowingNoteDetail = false
-                    noteDetailEntry = nil
+                if newTab != .add {
+                    revealAppTabBar = true
+                }
+            }
+            .onChange(of: draftStore.drafts.count) { count in
+                if count == 0 && selectedTab == .drafts {
+                    selectedTab = .add
+                }
+            }
+            .onChange(of: scenePhase) { phase in
+                if phase == .background {
+                    NotificationCenter.default.post(name: .persistAddComposerDraftIfNeeded, object: nil)
                 }
             }
             .onAppear {
+                draftStore.reloadFromDisk()
+                SkipNoteAutoSaveService.shared.resumeProcessingIfNeeded()
                 print("ContentView appeared. hasCompletedOnboarding: \(hasCompletedOnboarding)")
-                
-                // Reset for debugging purposes
-//                // Comment out the following line after testing
-//                self.hasCompletedOnboarding = false
-                
+
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                     if !self.hasCompletedOnboarding {
                         print("Showing onboarding...")
@@ -79,14 +129,12 @@ struct ContentView: View {
                 sharePayload.loadPersistedPayload()
                 if sharePayload.payload != nil {
                     selectedTab = .add
+                    selectedAppTab = .add
                 }
             }
         }
         .fullScreenCover(isPresented: $showOnboarding) {
-            
-            // For debugging, directly show OnboardingView
-            // Remove/comment the .constant(true) after debugging
-            OnboardingView(hasCompletedOnboarding: $hasCompletedOnboarding, showOnboarding: $showOnboarding) // .constant(true) for force display
+            OnboardingView(hasCompletedOnboarding: $hasCompletedOnboarding, showOnboarding: $showOnboarding)
         }
         .onChange(of: showOnboarding) { newValue in
             print("1 showOnboarding changed to \(newValue)")
@@ -94,104 +142,151 @@ struct ContentView: View {
         .onChange(of: sharePayload.payload) { payload in
             if payload != nil {
                 selectedTab = .add
+                selectedAppTab = .add
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            draftStore.reloadFromDisk()
             sharePayload.loadPersistedPayload()
             if sharePayload.payload != nil {
                 selectedTab = .add
+                selectedAppTab = .add
             }
         }
     }
 }
 
-
-enum AppTab:Int,CaseIterable {
-    case notes
-    case shortList
-    case coaching
+private struct SharedNoteSheetItem: Identifiable {
+    let id: String
 }
 
 struct AppTabView: View {
-    
-    @State var selectedTab:AppTab = .notes
-    @StateObject var firestoreManager = FirestoreManager()
-    
-    
+    @State private var selectedAppTab: AppTab = .add
+    @State private var revealAppTabBar = false
+    @State private var notesAddedCount = 0
+    @StateObject private var firestoreManager = FirestoreManager()
+    @ObservedObject private var sharePayloadStore = SharePayloadStore.shared
+    @State private var isShowingNoteDetail = false
+    @State private var noteDetailEntry: NoteEntry?
+    @State private var addStackTab: Tab = .add
+    @State private var sharedNoteSheetItem: SharedNoteSheetItem?
+    /// Full-screen overlay (tab bar stays visible in the cleared strip below).
+    @State private var sharedCollectionShareId: String?
+    @State private var tabBarBottomReserve: CGFloat = 83
+
     init() {
-        // Set the color of the selected tab icon and text
-        UITabBar.appearance().tintColor = UIColor.white // Change to desired color
-
-        // Set the color of unselected tab icons and text
+        UITabBar.appearance().tintColor = UIColor.white
         UITabBar.appearance().unselectedItemTintColor = UIColor.gray
-
-        // Change the background color of the tab bar
         UITabBar.appearance().backgroundColor = UIColor.white
     }
-    
-    
+
     var body: some View {
-        TabView(selection: $selectedTab) {
-            ContentView()
-                .environmentObject(firestoreManager)
-                .environmentObject(SharePayloadStore.shared)
-                .tag(AppTab.notes.rawValue)
-                .tabItem {
-                    VStack {
-                        if selectedTab == .notes {
-                            Image(systemName: "note")
-                                .bold()
-                        } else {
-                            Image(systemName: "note")
-                        }
-                       
-                        Text("Notes")
+        ZStack {
+            TabView(selection: $selectedAppTab) {
+                ContentView(
+                    revealAppTabBar: $revealAppTabBar,
+                    selectedAppTab: $selectedAppTab,
+                    notesAddedCount: $notesAddedCount,
+                    selectedTab: $addStackTab
+                )
+                    .environmentObject(firestoreManager)
+                    .environmentObject(SharePayloadStore.shared)
+                    .environmentObject(NoteDraftStore.shared)
+                    .notesAppTabBarVisibility(selectedAppTab != .add || revealAppTabBar)
+                    .tag(AppTab.add)
+                    .tabItem {
+                        Label("Add", systemImage: "square.and.pencil")
                     }
+
+                ViewTab(
+                    firestoreManager: firestoreManager,
+                    onSwipeToAdd: { selectedAppTab = .add },
+                    selectedDetailEntry: $noteDetailEntry,
+                    isShowingDetail: $isShowingNoteDetail,
+                    notesAddedCount: $notesAddedCount,
+                    selectedAppTab: $selectedAppTab
+                )
+                .environmentObject(firestoreManager)
+                .environmentObject(NoteDraftStore.shared)
+                .notesAppTabBarVisibility(true)
+                .tag(AppTab.view)
+                .tabItem {
+                    Label("View", systemImage: "note")
                 }
 
-            
-            ShortListTabView()
-                .environmentObject(firestoreManager)
-                .tag(AppTab.shortList.rawValue)
-                .tabItem {
-                    VStack {
-                        if selectedTab == .shortList {
-                            Image(systemName: "heart")
-//                                .bold()
-                        } else {
-                            Image(systemName: "heart")
-                        }
-                       
-                        Text("ShortList")
+                ShortListTabView()
+                    .environmentObject(firestoreManager)
+                    .notesAppTabBarVisibility(true)
+                    .tag(AppTab.collections)
+                    .tabItem {
+                        Label("Collections", systemImage: "rectangle.stack")
                     }
+            }
+
+            if let collId = sharedCollectionShareId {
+                VStack(spacing: 0) {
+                    SharedCollectionPreviewView(shareId: collId, onDismiss: {
+                        sharedCollectionShareId = nil
+                    })
+                    .environmentObject(firestoreManager)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(.systemBackground))
+
+                    Color.clear
+                        .frame(height: tabBarBottomReserve)
+                        .allowsHitTesting(false)
                 }
-
-// coaching to be added here too
-//            Text("Coaching")
-//                .tag(AppTab.coaching.rawValue)
-//                .tabItem {
-//                    VStack {
-//                        if selectedTab == .coaching {
-//                            Image(systemName: "message")
-//                                .bold()
-//                        } else {
-//                            Image(systemName: "message")
-//                        }
-//                       
-//                        Text("Coaching")
-//                    }
-//                }
-
+                .background(Color(.systemBackground))
+                .zIndex(1000)
+                .transition(.opacity)
+                .onAppear {
+                    refreshTabBarBottomReserve()
+                }
+            }
         }
         .onAppear {
-
-            // Apply appearance settings again to ensure they take effect
             DispatchQueue.main.async {
                 UITabBar.appearance().tintColor = UIColor.white
                 UITabBar.appearance().unselectedItemTintColor = UIColor.gray
                 UITabBar.appearance().backgroundColor = UIColor.white
             }
             firestoreManager.fetchData(for: firestoreManager.userId)
+            refreshTabBarBottomReserve()
         }
+        .onChange(of: selectedAppTab) { newTab in
+            if newTab != .view {
+                isShowingNoteDetail = false
+                noteDetailEntry = nil
+            }
+            refreshTabBarBottomReserve()
+        }
+        .onChange(of: sharePayloadStore.pendingSharedNoteId) { noteId in
+            guard let noteId, !noteId.isEmpty else { return }
+            sharePayloadStore.clearPendingSharedNoteId()
+            sharedNoteSheetItem = SharedNoteSheetItem(id: noteId)
+        }
+        .onChange(of: sharePayloadStore.pendingSharedCollectionId) { shareId in
+            guard let shareId, !shareId.isEmpty else { return }
+            sharePayloadStore.clearPendingSharedCollectionId()
+            refreshTabBarBottomReserve()
+            sharedCollectionShareId = shareId
+        }
+        .sheet(item: $sharedNoteSheetItem) { item in
+            SharedNotePreviewView(noteId: item.id)
+                .environmentObject(firestoreManager)
+                // Makes this feel like a real sheet: grabber, optional mid height, swipe down to dismiss.
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+    }
+
+    private func refreshTabBarBottomReserve() {
+        guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+              let window = scene.windows.first(where: { $0.isKeyWindow }) else {
+            tabBarBottomReserve = 83
+            return
+        }
+        // Standard UITabBar row plus home-indicator safe area (tab bar is above indicator).
+        tabBarBottomReserve = 49 + window.safeAreaInsets.bottom
     }
 }

@@ -1,0 +1,11 @@
+{
+  "applinks": {
+    "apps": [],
+    "details": [
+      {
+        "appID": "WM6M6VL8AB.com.conversationnotes.topic",
+        "paths": ["/shared/*", "/add", "/add/*"]
+      }
+    ]
+  }
+}

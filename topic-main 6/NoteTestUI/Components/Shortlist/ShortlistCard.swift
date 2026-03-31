@@ -4,6 +4,14 @@ struct ShortlistedStoryCard: View {
     let entry: NoteEntry
     var onRemove: () -> Void
 
+    private var contactTrimmed: String {
+        entry.contactName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    private var collectionTrimmed: String {
+        entry.collectionName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
     var body: some View {
         HStack(spacing: 15) {
             // Image on the left
@@ -18,11 +26,17 @@ struct ShortlistedStoryCard: View {
                     .cornerRadius(8)
                     .clipped()
 
-                    if let contactName = entry.contactName,
-                       !contactName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        ContactInitialsBadge(name: contactName, size: 24)
-                            .padding(6)
-                            .shadow(color: Color.black.opacity(0.12), radius: 2, x: 0, y: 1)
+                    if !contactTrimmed.isEmpty || !collectionTrimmed.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            if !contactTrimmed.isEmpty {
+                                ContactInitialsBadge(name: contactTrimmed, size: 24)
+                            }
+                            if !collectionTrimmed.isEmpty {
+                                CollectionIconBadge(size: 24)
+                            }
+                        }
+                        .padding(6)
+                        .shadow(color: Color.black.opacity(0.12), radius: 2, x: 0, y: 1)
                     }
                 }
             } else {
@@ -31,11 +45,17 @@ struct ShortlistedStoryCard: View {
                         .frame(width: 100, height: 82)
                         .cornerRadius(8)
 
-                    if let contactName = entry.contactName,
-                       !contactName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        ContactInitialsBadge(name: contactName, size: 24)
-                            .padding(6)
-                            .shadow(color: Color.black.opacity(0.12), radius: 2, x: 0, y: 1)
+                    if !contactTrimmed.isEmpty || !collectionTrimmed.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            if !contactTrimmed.isEmpty {
+                                ContactInitialsBadge(name: contactTrimmed, size: 24)
+                            }
+                            if !collectionTrimmed.isEmpty {
+                                CollectionIconBadge(size: 24)
+                            }
+                        }
+                        .padding(6)
+                        .shadow(color: Color.black.opacity(0.12), radius: 2, x: 0, y: 1)
                     }
                 }
             }

@@ -14,7 +14,7 @@ struct ShortlistView: View {
 //        let maxHeight = UIScreen.main.bounds.height * 0.75 // For example, 75% of the screen height
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("| Shortlist" + (name.isEmpty ? "" : ":"))
+                Text("| Collection" + (name.isEmpty ? "" : ":"))
                     .font(.headline)
                    
                 if name.isEmpty {

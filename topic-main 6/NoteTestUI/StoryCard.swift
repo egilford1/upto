@@ -6,6 +6,18 @@ struct StoryCard: View {
     var isFavorited: Bool
     var onFavorite: () -> Void
 
+    private var contactTrimmed: String {
+        entry.contactName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    private var collectionTrimmed: String {
+        entry.collectionName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    private var isSharedNote: Bool {
+        entry.sharedFromUserId != nil || entry.sharedFromNoteId != nil
+    }
+
     var body: some View {
         VStack(spacing: 10) {
             // Image
@@ -26,11 +38,21 @@ struct StoryCard: View {
                     .clipped()
                     .cornerRadius(15)
 
-                    if let contactName = entry.contactName,
-                       !contactName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        ContactInitialsBadge(name: contactName, size: 26)
-                            .padding(6)
-                            .shadow(color: Color.black.opacity(0.12), radius: 2, x: 0, y: 1)
+                    if !contactTrimmed.isEmpty || !collectionTrimmed.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            if !contactTrimmed.isEmpty {
+                                if isSharedNote {
+                                    SharedByInitialsBadge(name: contactTrimmed, size: 26)
+                                } else {
+                                    ContactInitialsBadge(name: contactTrimmed, size: 26)
+                                }
+                            }
+                            if !collectionTrimmed.isEmpty {
+                                CollectionIconBadge(size: 26)
+                            }
+                        }
+                        .padding(6)
+                        .shadow(color: Color.black.opacity(0.12), radius: 2, x: 0, y: 1)
                     }
                 }
             } else {
@@ -39,11 +61,21 @@ struct StoryCard: View {
                         .frame(width: 135, height: 80)
                         .cornerRadius(15)
 
-                    if let contactName = entry.contactName,
-                       !contactName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        ContactInitialsBadge(name: contactName, size: 26)
-                            .padding(6)
-                            .shadow(color: Color.black.opacity(0.12), radius: 2, x: 0, y: 1)
+                    if !contactTrimmed.isEmpty || !collectionTrimmed.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            if !contactTrimmed.isEmpty {
+                                if isSharedNote {
+                                    SharedByInitialsBadge(name: contactTrimmed, size: 26)
+                                } else {
+                                    ContactInitialsBadge(name: contactTrimmed, size: 26)
+                                }
+                            }
+                            if !collectionTrimmed.isEmpty {
+                                CollectionIconBadge(size: 26)
+                            }
+                        }
+                        .padding(6)
+                        .shadow(color: Color.black.opacity(0.12), radius: 2, x: 0, y: 1)
                     }
                 }
             }

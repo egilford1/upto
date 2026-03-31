@@ -1,89 +1,145 @@
 import SwiftUI
 
 struct CustomCategoryEditorSheet: View {
+    let recentNames: [String]
     let reserved: [String]
     let onSave: (String) -> Void
-    
-    @State private var draft: String
-    @State private var error: String?
-    
+    /// Clear the stored custom category when this recent name is removed (sheet stays open).
+    var onRemoveRecent: ((String) -> Void)? = nil
+
     @Environment(\.dismiss) private var dismiss
-    
-    init(existingName: String, reserved: [String], onSave: @escaping (String) -> Void) {
-        self.reserved = reserved
-        self.onSave = onSave
-        _draft = State(initialValue: CategoryStore.sanitizeCustomCategoryInput(existingName))
+    @State private var query: String = ""
+    @State private var validationError: String?
+
+    private var sanitizedQuery: String {
+        CategoryStore.sanitizeCustomCategoryInput(query)
     }
-    
-    private var sanitized: String {
-        CategoryStore.sanitizeCustomCategoryInput(draft)
+
+    private var normalizedQuery: String {
+        sanitizedQuery.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
     }
-    
-    private var canSave: Bool {
-        CategoryStore.validateCustomCategory(draft, reserved: reserved) == nil
+
+    private var filteredRecentNames: [String] {
+        let q = normalizedQuery
+        if q.isEmpty { return recentNames }
+        return recentNames.filter { name in
+            let normalized = name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            return normalized.contains(q)
+        }
     }
-    
+
+    private var exactMatchExists: Bool {
+        let q = normalizedQuery
+        guard !q.isEmpty else { return false }
+        return recentNames.contains { name in
+            name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current) == q
+        }
+    }
+
+    private func commit(name: String) {
+        let err = CategoryStore.validateCustomCategory(name, reserved: reserved)
+        if let err {
+            validationError = err
+            return
+        }
+        let finalName = CategoryStore.sanitizeCustomCategoryInput(name)
+        validationError = nil
+        onSave(finalName)
+        dismiss()
+    }
+
     var body: some View {
         NavigationView {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("Create your own category (max 12 letters).")
-                    .font(.system(size: 14))
-                    .foregroundColor(.black.opacity(0.7))
-                
-                TextField("e.g. Travel", text: $draft)
-                    .textInputAutocapitalization(.words)
-                    .disableAutocorrection(true)
-                    .onChange(of: draft) { newValue in
-                        let next = CategoryStore.sanitizeCustomCategoryInput(newValue)
-                        if next != newValue {
-                            draft = next
-                        }
-                        error = CategoryStore.validateCustomCategory(next, reserved: reserved)
+            List {
+                Section {
+                    HStack(spacing: 10) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundColor(.gray)
+                        TextField("Search or type a category", text: $query)
+                            .textInputAutocapitalization(.words)
+                            .disableAutocorrection(true)
+                            .onChange(of: query) { newValue in
+                                let next = CategoryStore.sanitizeCustomCategoryInput(newValue)
+                                if next != newValue {
+                                    query = next
+                                }
+                                validationError = nil
+                            }
                     }
-                    .textFieldStyle(RoundedBorderTextFieldStyle())
-                
-                HStack {
-                    Text("\(sanitized.count)/12")
-                        .font(.system(size: 12))
-                        .foregroundColor(.gray)
-                    Spacer()
+                    .padding(.vertical, 6)
                 }
-                
-                if let error, !error.isEmpty {
-                    Text(error)
-                        .font(.system(size: 12))
-                        .foregroundColor(.red)
+
+                if let validationError, !validationError.isEmpty {
+                    Section {
+                        Text(validationError)
+                            .font(.system(size: 13))
+                            .foregroundColor(.red)
+                    }
                 }
-                
-                Spacer()
+
+                if !sanitizedQuery.isEmpty && !exactMatchExists {
+                    Section {
+                        Button {
+                            commit(name: sanitizedQuery)
+                        } label: {
+                            HStack(spacing: 10) {
+                                CategoryIconBadge(size: 28)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Use “\(sanitizedQuery)”")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundColor(.black)
+                                    Text("New category")
+                                        .font(.system(size: 12))
+                                        .foregroundColor(.gray)
+                                }
+                                Spacer()
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                }
+
+                Section(header: Text(recentNames.isEmpty ? "No custom category yet" : "Recent")) {
+                    ForEach(filteredRecentNames, id: \.self) { name in
+                        recentRow(name: name)
+                    }
+                }
             }
-            .padding()
-            .navigationTitle("Custom category")
+            .listStyle(.insetGrouped)
+            .navigationTitle("Add category")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button("Cancel") {
-                        dismiss()
-                    }
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Save") {
-                        let err = CategoryStore.validateCustomCategory(draft, reserved: reserved)
-                        if let err {
-                            error = err
-                            return
-                        }
-                        let finalName = CategoryStore.sanitizeCustomCategoryInput(draft)
-                        onSave(finalName)
-                        dismiss()
-                    }
-                    .disabled(!canSave)
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
                 }
             }
         }
-        .onAppear {
-            error = CategoryStore.validateCustomCategory(draft, reserved: reserved)
+    }
+
+    @ViewBuilder
+    private func recentRow(name: String) -> some View {
+        let base = HStack(spacing: 10) {
+            CategoryIconBadge(size: 28)
+            Text(name)
+                .foregroundColor(.black)
+            Spacer()
+        }
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            commit(name: name)
+        }
+
+        if let onRemoveRecent {
+            base.swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                Button(role: .destructive) {
+                    onRemoveRecent(name)
+                } label: {
+                    Label("Remove", systemImage: "trash")
+                }
+            }
+        } else {
+            base
         }
     }
 }
-

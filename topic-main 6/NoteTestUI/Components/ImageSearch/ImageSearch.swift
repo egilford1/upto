@@ -96,8 +96,8 @@ class ImageSearchViewModel: NSObject, ObservableObject, URLSessionDelegate {
             self.imageResults = []
         }
 
-        let parameters = "{\"q\":\"\(query)\"}"
-        guard let postData = parameters.data(using: .utf8) else {
+        struct SerperImageRequestBody: Encodable { let q: String }
+        guard let postData = try? JSONEncoder().encode(SerperImageRequestBody(q: query)) else {
             DispatchQueue.main.async { self.isImageSearchLoading = false }
             return
         }
@@ -138,8 +138,11 @@ class ImageSearchViewModel: NSObject, ObservableObject, URLSessionDelegate {
                     let urls = self.normalizeImageURLs(searchResponse.images.map { $0.imageUrl })
                     Task {
                         let validated = await self.validateImageURLs(urls)
+                        // If every host fails our probe (403, odd MIME, etc.), still show Serper URLs so the sheet isn’t empty.
+                        let fallback = urls.map(\.absoluteString)
+                        let toShow = validated.isEmpty ? Array(fallback.prefix(20)) : validated
                         await MainActor.run {
-                            self.imageResults = validated
+                            self.imageResults = toShow
                             self.isImageSearchLoading = false
                         }
                     }
@@ -223,6 +226,49 @@ class ImageSearchViewModel: NSObject, ObservableObject, URLSessionDelegate {
             return UIImage(data: data) != nil
         } catch {
             return false
+        }
+    }
+
+    // MARK: - Skip auto-save (no @Published side effects)
+
+    /// Same single-line collapse as `ImageSearchSheet` uses for the initial query.
+    static func imageSearchQueryFromNoteText(_ noteText: String) -> String {
+        let collapsed = noteText
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if collapsed.count > 200 {
+            return String(collapsed.prefix(200))
+        }
+        return collapsed
+    }
+
+    /// Serper image search + validation; does not mutate `imageResults` / loading state (for background save).
+    func fetchValidatedImageURLs(forSearchQuery searchQuery: String, maxCount: Int = 6) async -> [String] {
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        struct Body: Encodable { let q: String }
+        guard let bodyData = try? JSONEncoder().encode(Body(q: trimmed)) else { return [] }
+
+        var request = URLRequest(url: SerperAPI.imagesURL, timeoutInterval: 45)
+        request.addValue(SerperAPI.apiKey, forHTTPHeaderField: "X-API-KEY")
+        request.addValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpMethod = "POST"
+        request.httpBody = bodyData
+
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                return []
+            }
+            let searchResponse = try JSONDecoder().decode(ImageSearchResponse.self, from: data)
+            let urls = normalizeImageURLs(searchResponse.images.map(\.imageUrl))
+            let validated = await validateImageURLs(urls)
+            return Array(validated.prefix(maxCount))
+        } catch {
+            return []
         }
     }
 }

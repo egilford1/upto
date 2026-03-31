@@ -10,8 +10,9 @@ import SwiftUI
 import AudioToolbox
 
 struct LoadingView: View {
-    @Binding var isRotating: Bool
-    
+    /// Local state so each appearance runs `false → true` and restarts `repeatForever` (a sticky `Binding` stayed `true` after the first load and killed the animation).
+    @State private var isRotating = false
+
     var body: some View {
         VStack(spacing: 20) {
             ZStack {
@@ -32,11 +33,19 @@ struct LoadingView: View {
                     )
                     .rotationEffect(.degrees(isRotating ? 360 : 0))
                     .animation(Animation.linear(duration: 1).repeatForever(autoreverses: false), value: isRotating)
-                    .onAppear { self.isRotating = true }
             }
             .padding(.top, 30)
         }
         .frame(width: 150, height: 150)
+        .onAppear {
+            isRotating = false
+            DispatchQueue.main.async {
+                isRotating = true
+            }
+        }
+        .onDisappear {
+            isRotating = false
+        }
     }
 }
 

@@ -1,22 +1,117 @@
 import SwiftUI
 import Foundation
 import UIKit
+import AudioToolbox
+import CoreLocation
 import Firebase
+import FirebaseAuth
 import FirebaseStorage
 import PhotosUI
 
+fileprivate enum CategoryPillHaptics {
+    private static let impact = UIImpactFeedbackGenerator(style: .light)
+
+    static func tap() {
+        impact.prepare()
+        impact.impactOccurred()
+    }
+}
+
+/// Captured composer state so a note can finish saving after the Add UI is cleared.
+fileprivate struct PendingNoteSave {
+    let interestingForScore: Int
+    let finalText: String
+    let selectedButton: String
+    let links: [NoteLink]
+    let richTextData: Data?
+    let contactName: String?
+    let collectionName: String?
+    let location: CLLocation?
+    let activeDraftId: UUID?
+
+    func buildFirestoreData(photoURL: String?, userId: String) -> [String: Any] {
+        let selectedTimeFrameForStorage = InterestingForStorage.timeFrame(for: interestingForScore)
+
+        var data: [String: Any] = [
+            "userId": userId,
+            "field1": finalText,
+            "selectedButton": selectedButton,
+            "timeFrame": selectedTimeFrameForStorage,
+            "createdAt": FieldValue.serverTimestamp()
+        ]
+
+        if let photoURL = photoURL {
+            data["photoURL"] = photoURL
+        }
+        if !links.isEmpty {
+            data["links"] = links.map { ["id": $0.id, "url": $0.url, "title": $0.title] }
+            data["linkURL"] = links.first?.url
+        }
+        if let richTextData = richTextData {
+            data["field1RichText"] = richTextData.base64EncodedString()
+        }
+        if let contactName = contactName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !contactName.isEmpty {
+            data["contactName"] = contactName
+        }
+        if let collectionName = collectionName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !collectionName.isEmpty {
+            data["collectionName"] = collectionName
+        }
+        if let location = location {
+            data["location"] = GeoPoint(
+                latitude: location.coordinate.latitude,
+                longitude: location.coordinate.longitude
+            )
+            data["locationAccuracyM"] = location.horizontalAccuracy
+            data["locationRecordedAt"] = Timestamp(date: location.timestamp)
+        }
+        return data
+    }
+}
+
+/// Lets horizontal `ScrollView` draw pill stroke outside its bounds (iOS 17+); avoids top caps being visually clipped.
+private struct CategoryPillsHorizontalScrollClipModifier: ViewModifier {
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 17.0, *) {
+            content.scrollClipDisabled(true)
+        } else {
+            content
+        }
+    }
+}
+
 struct AddView: View {
+    /// ~0.5s on / ~0.5s off, matching the usual UIKit text insertion-point blink rhythm.
+    private static let placeholderCaretBlinkHalfPeriod: TimeInterval = 0.5
+
+    /// Bottom of rating chart → top of category pills (`InterestingForScorePicker` only).
+    private static let ratingLinesToCategoryPillsGap: CGFloat = 4
+    /// Space under the pill strip so the 2pt capsule stroke isn’t eaten by the accessory/toolbar band. UIScrollView still applies its own keyboard inset — this is only the intentional strip margin.
+    private static let categoryPillsToAccessorySpacing: CGFloat = 4
+
     @AppStorage(CategoryStore.customCategoryDefaultsKey) private var customCategoryName: String = ""
     private var categoryButtons: [String] { CategoryStore.addCategories(custom: customCategoryName) }
+    /// Single saved custom name for the picker “Recent” section (same pattern as contact/collection sheets).
+    private var recentCustomCategoryNamesForPicker: [String] {
+        guard let name = CategoryStore.customCategoryDisplayName(from: customCategoryName), !name.isEmpty else {
+            return []
+        }
+        return [name]
+    }
     @State private var showCustomCategorySheet: Bool = false
     
-    let timeFrames: [String] = ["One week", "One month", "One year"]
     @State private var fetchedImageUrls: [String] = [] // Add this to store image URLs
     @Binding var selectedTab: Tab
+    @Binding var selectedAppTab: AppTab
     @Binding var hasCompletedOnboarding: Bool
     @Binding var showOnboarding: Bool
+    @Binding var openDraftRequestId: UUID?
     @StateObject var viewModel = ImageSearchViewModel()
     @EnvironmentObject var sharePayload: SharePayloadStore
+    @EnvironmentObject var draftStore: NoteDraftStore
+    @EnvironmentObject private var firestoreManager: FirestoreManager
     @StateObject private var locationService = LocationService()
     
     @State private var selectedButton: String = "Story"
@@ -30,13 +125,15 @@ struct AddView: View {
     @State private var linkEditorContext: LinkEditorContext?
     @State private var ignoredLinkURLs: Set<String> = []
 
-    @State private var selectedTimeFrameIndex: Int = 0
+    @State private var interestingForScore: Int = 3
     @State private var showPhotoPicker: Bool = false
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var selectedImageUrl: String? // Add this to store selected image URL from search
     @State private var photoData: Data?
     
     @State private var isTextEditorFocused: Bool = false
+    /// True after the user opens the composer; kept across transient `UITextView` focus loss (tab bar reveal, layout) so the full UI does not snap back to the idle placeholder screen.
+    @State private var isAddComposerEngaged: Bool = false
     //added1
     @State private var keyboardHeight: CGFloat = 0
     
@@ -55,7 +152,11 @@ struct AddView: View {
 //    @Binding var notesAddedCount: Int
     
     @Binding var notesAddedCount: Int  // <-- Add this binding
-    
+    @Binding var revealAppTabBar: Bool
+    /// Keeps the Add tab header Done control in sync with whether there is note text (same rule as the old keyboard Done).
+    @Binding var headerDoneButtonEnabled: Bool
+    var onSwitchToAllNotes: () -> Void = {}
+
     @State private var showImageCarousel = false  // This will control the visibility of the image carousel
     
     
@@ -68,10 +169,22 @@ struct AddView: View {
     @State private var showPopAnimation = false
     
     @State private var showImageSearchSheet = false
+    /// `"Back"` when opened from the wand; `"Skip"` when opened from Done while the note still needs an image.
+    @State private var imageSearchDismissWithoutImageTitle = "Back"
+    /// After Done opens image search, show `InputWarningSheet` on dismiss if the note is still invalid (avoids two sheets at once).
+    @State private var pendingInputWarningAfterImageSearchDismiss = false
+    /// Matches `PendingSkipNoteJob.id` while a skip-triggered auto-save is in flight (clears composer when that job succeeds).
+    @State private var pendingSkipAutoSaveJobId: UUID?
+    /// Local file draft row being edited (nil = new note not yet checkpointed to disk).
+    @State private var activeDraftId: UUID?
     
     @State private var selectedContactName: String? = nil
     @State private var showContactPickerSheet: Bool = false
     @State private var recentContactNames: [String] = []
+
+    @State private var selectedCollectionName: String? = nil
+    @State private var showCollectionPickerSheet: Bool = false
+    @State private var recentCollectionNames: [String] = []
 
     @State private var fullPlaceholderText: [String] = [
         "Enter a new conversation topic.   ",
@@ -84,15 +197,32 @@ struct AddView: View {
     @State private var currentPart = 0
     @State private var typingInterval = 0.075 // Typing speed
     @State private var typingTimer: Timer?
-    
 
-    
-var body: some View {
-    GeometryReader { geometry in
-        ScrollViewReader { scrollView in // Use ScrollViewReader
-            ScrollView {
-                ZStack {
-                    VStack(spacing: 0) {
+    /// Launch / idle: no keyboard, no note body — hide categories, interesting-for, and media so the screen is mostly white (header + typing placeholder only).
+    private var isAddComposerMinimalSurface: Bool {
+        !isAddComposerEngaged
+            && !isTextEditorFocused
+            && textEntry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && allLinks.isEmpty
+            && photoData == nil
+            && selectedImageUrl == nil
+            && (selectedContactName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            && (selectedCollectionName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            && !showImageCarousel
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            ScrollViewReader { _ in
+                addScrollableNoteComposer(geometry: geometry)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func addComposerZStack(geometry: GeometryProxy) -> some View {
+        ZStack {
+            VStack(spacing: 0) {
                         
                         // Overlay TextEditor with a Text view for placeholder
                         ZStack(alignment: .topLeading) {
@@ -100,34 +230,33 @@ var body: some View {
                             
                             
                             if textEntry.isEmpty && !isTextEditorFocused {
-                                Text(placeholderText)
-                                    .frame(minHeight: 194, maxHeight: .infinity, alignment: .topLeading)
-                                    .foregroundColor(.gray) // Placeholder text color
-                                    .padding(.horizontal, 34)
-                                    .padding(.vertical, 20)
-                                    .padding(.top, 8) // Align with the top of the text editor
-                                    .transition(.opacity)
-                                    .allowsHitTesting(false)
-                                    .zIndex(1)
-                                    .onAppear {
-                                        startTyping()
+                                let placeholderColor = Color.gray
+                                HStack(alignment: .top, spacing: 1) {
+                                    TimelineView(.periodic(from: Date.now, by: Self.placeholderCaretBlinkHalfPeriod)) { context in
+                                        let phase = Int(floor(context.date.timeIntervalSinceReferenceDate / Self.placeholderCaretBlinkHalfPeriod)) % 2
+                                        Rectangle()
+                                            .fill(placeholderColor)
+                                            .frame(width: 2, height: 18)
+                                            .opacity(phase == 0 ? 1 : 0)
+                                            .animation(nil, value: phase)
                                     }
-//                                    .zIndex(1)
-                                // Simulated cursor
-                                Rectangle()
-                                    .fill(Color.black)
-//                                    .zIndex(2)
-                                    .frame(width: 2, height: 22)
-                                    .padding(.horizontal, 30)
-                                    .padding(.vertical, 24)
-                                    .opacity(isTextEditorFocused ? 1 : 0)
-                                    .animation(Animation.linear(duration: 0.5).repeatForever(autoreverses: true), value: isTextEditorFocused)
-                                    .allowsHitTesting(false)
-                                    .zIndex(1)
-//                                    .onAppear {
-//                                        self.isTextEditorFocused = false // Start with the assumption the user will begin typing
-//                                    }
-                                
+                                    Text(placeholderText)
+                                        .foregroundColor(placeholderColor)
+                                        .font(.body)
+                                        .multilineTextAlignment(.leading)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .frame(minHeight: 194, maxHeight: .infinity, alignment: .topLeading)
+                                .padding(.horizontal, 34)
+                                .padding(.vertical, 20)
+                                .padding(.top, 8) // Align with the top of the text editor
+                                .transition(.opacity)
+                                .allowsHitTesting(false)
+                                .zIndex(1)
+                                .onAppear {
+                                    startTyping()
+                                }
+
                                 Color.clear
                                     .contentShape(Rectangle())
                                     .onTapGesture {
@@ -148,9 +277,9 @@ var body: some View {
                                     actions: BulletTextView.AccessoryActions(
                                         onPhoto: { handlePhotoPickerTap() },
                                         onWand: { handleImageSearchTap() },
-                                        onInfo: { handleInfoTap() },
-                                        onDone: { handleDoneTap() },
+                                        onClearComposer: { handleClearComposerTap() },
                                         onContact: { handleContactTap() },
+                                        onCollection: { handleCollectionTap() },
                                         onLink: { selectedText, range in
                                             handleLinkToolbarTap(selectedText: selectedText, range: range)
                                         },
@@ -181,23 +310,42 @@ var body: some View {
                         //                            viewModel.fetchImageData(query: "apple inc")
                         //                        }
                         //
-                        if let photoData = photoData, let uiImage = UIImage(data: photoData) {
-                            Spacer() // Use a spacer to push all content to the bottom
-                                .frame(height:2) // Adjust the frame height to control the space above the image
-                            
-                            Image(uiImage: uiImage)
-                                .resizable()
-                                .scaledToFill() // This will fill the frame and may crop the image
-                                .frame(width: 100, height: 100) // Set your desired frame dimensions
-                                .clipped() // This will clip the overflow of the image
-                                .cornerRadius(10) // Apply corner radius if you want rounded corners
-                                .padding(2)
-                            
+                        if !isAddComposerMinimalSurface, let photoData = photoData, let uiImage = UIImage(data: photoData) {
+                            Spacer()
+                                .frame(height: 2)
+
+                            ZStack(alignment: .topTrailing) {
+                                Image(uiImage: uiImage)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 80, height: 80)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .stroke(Color.gray.opacity(0.5), lineWidth: 2)
+                                    )
+
+                                Button(action: {
+                                    self.photoData = nil
+                                    selectedPhotoItem = nil
+                                }) {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .resizable()
+                                        .scaledToFit()
+                                        .frame(width: 24, height: 24)
+                                        .background(Color.white)
+                                        .clipShape(Circle())
+                                        .foregroundColor(.black)
+                                        .shadow(radius: 2)
+                                }
+                                .offset(x: 10, y: -10)
+                            }
+                            .padding()
                         }
                         
                         
                         // Display Selected Image (If Available)
-                        if let imageUrl = selectedImageUrl, let url = URL(string: imageUrl) {
+                        if !isAddComposerMinimalSurface, let imageUrl = selectedImageUrl, let url = URL(string: imageUrl) {
                             ZStack(alignment: .topTrailing) { // Aligns "X" button to top-right
                                 LocalCachedImage(url: url) { image in
                                     image.resizable()
@@ -238,7 +386,7 @@ var body: some View {
                         
                         
                         // Image Carousel
-                        if showImageCarousel {
+                        if !isAddComposerMinimalSurface, showImageCarousel {
                             VStack(alignment: .trailing) {
                                 Button(action: {
                                     showImageCarousel = false  // Hide the carousel
@@ -286,6 +434,7 @@ var body: some View {
                         }
 
                         
+                        if !isAddComposerMinimalSurface {
                         VStack (alignment: .leading) {
                             if let contactName = selectedContactName,
                                !contactName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -307,11 +456,38 @@ var body: some View {
                                 .padding(.horizontal)
                                 .padding(.top, 8)
                             }
+
+                            if let collectionName = selectedCollectionName,
+                               !collectionName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                HStack(spacing: 10) {
+                                    CollectionIconBadge(size: 30)
+                                    Text(collectionName)
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundColor(.black)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Button(action: {
+                                        selectedCollectionName = nil
+                                    }) {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .foregroundColor(.gray)
+                                            .font(.system(size: 18))
+                                    }
+                                }
+                                .padding(.horizontal)
+                                .padding(.top, 8)
+                            }
+                            
+                            InterestingForScorePicker(selectedScore: $interestingForScore)
+                                .padding(.horizontal)
+                                .padding(.top, 18)
+                                .padding(.bottom, Self.ratingLinesToCategoryPillsGap)
                             
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 10) {
                                     ForEach(categoryButtons, id: \.self) { buttonTitle in
                                         Button(action: {
+                                            CategoryPillHaptics.tap()
                                             selectedButton = buttonTitle
                                         }) {
                                             Text(buttonTitle)
@@ -323,11 +499,11 @@ var body: some View {
                                                 .clipShape(Capsule())
                                                 .overlay(Capsule().stroke(Color.black, lineWidth: 2))
                                         }
-                                        .padding(2)
-                                        .padding(.top, 8)
+                                        .padding(.horizontal, 2)
                                     }
                                     
                                     Button(action: {
+                                        CategoryPillHaptics.tap()
                                         showCustomCategorySheet = true
                                     }) {
                                         Text("+ Category")
@@ -339,42 +515,23 @@ var body: some View {
                                             .clipShape(Capsule())
                                             .overlay(Capsule().stroke(Color.black, lineWidth: 2))
                                     }
-                                    .padding(2)
-                                    .padding(.top, 8)
+                                    .padding(.horizontal, 2)
                                 }
-                                .padding(.vertical, 4)
                             }
+                            .modifier(CategoryPillsHorizontalScrollClipModifier())
                             .padding(.horizontal)
-                            
-                            Text("**Interesting for:**")
-                                .font(.system(size: 18))
-                                .padding(.leading)
-                            Picker("Select Time Frame", selection: $selectedTimeFrameIndex) {
-                                ForEach(0..<timeFrames.count, id: \.self) { index in
-                                    Text(timeFrames[index])
-                                        .font(.system(size: 10))
-                                        .tag(index)
-                                }
-                                .font(.system(size: 10))
-                                .background(Color.white)
-                            }
-                            .pickerStyle(SegmentedPickerStyle())
-                            .cornerRadius(8)
-                            .padding(.horizontal)
-                            
-                            Color.clear
-                                .frame(height: 0)
-                                .id("bottom")
-                            
+                            .padding(.bottom, Self.categoryPillsToAccessorySpacing)
+                            .id("bottom")
                         }
-                        .gesture(
-                            DragGesture().onEnded { value in
-                                if value.translation.width < -100 {
-                                    selectedTab = .view
-                                }
-                            }
-                        )
+                        }
                     }
+                    .gesture(
+                        DragGesture().onEnded { value in
+                            if value.translation.width < -100 {
+                                onSwitchToAllNotes()
+                            }
+                        }
+                    )
                     .frame(minHeight: geometry.size.height)
                     if isLoading || uploadSuccess || showError {
                         Color.black.opacity(0) // Add a semi-transparent background to highlight the overlay
@@ -382,8 +539,13 @@ var body: some View {
                         overlayView()
                     }
                 }
-            }
-            .padding(.bottom, -20)
+    }
+
+    @ViewBuilder
+    private func addScrollableNoteComposer(geometry: GeometryProxy) -> some View {
+        ScrollView {
+            addComposerZStack(geometry: geometry)
+        }
 //            .onAppear {
 //                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
 //                    self.isTextEditorFocused = false
@@ -426,32 +588,69 @@ var body: some View {
             .sheet(isPresented: $showFirstTimeInfo, onDismiss: { isTextEditorFocused = true }) {
                 OnboardingInfoSheet(showFirstTimeInfo: $showFirstTimeInfo)
             }
-            .sheet(isPresented: $showImageSearchSheet) {
+            .sheet(isPresented: $showImageSearchSheet, onDismiss: {
+                var willShowInputWarning = false
+                if pendingInputWarningAfterImageSearchDismiss {
+                    pendingInputWarningAfterImageSearchDismiss = false
+                    let trimmed = textEntry.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let hasImage = photoData != nil || selectedImageUrl != nil
+                    if trimmed.isEmpty || !hasImage {
+                        inputWarningMessage = trimmed.isEmpty
+                            ? "Please add some text to your note."
+                            : "Please select an image for your note."
+                        showInputWarningSheet = true
+                        willShowInputWarning = true
+                    }
+                }
+                // Wand / image search clears focus before presenting; without this, categories + ratings
+                // stay visible (non-minimal surface) while the keyboard and accessory toolbar stay hidden.
+                if !willShowInputWarning {
+                    isTextEditorFocused = true
+                }
+            }) {
                 ImageSearchSheet(
                     textEntry: textEntry,
                     selectedImageUrl: $selectedImageUrl,
-                    showSheet: $showImageSearchSheet
+                    showSheet: $showImageSearchSheet,
+                    dismissWithoutImageTitle: imageSearchDismissWithoutImageTitle,
+                    onSkipAutoSave: { handleSkipAutoSaveAfterSkipTap() },
+                    onConfirmImageSaveNote: imageSearchDismissWithoutImageTitle == "Skip"
+                        ? { addNoteFromImageSearchConfirmInBackground() }
+                        : nil
                 )
             }
-            .sheet(isPresented: $showInputWarningSheet) {
+            .sheet(isPresented: $showInputWarningSheet, onDismiss: {
+                isTextEditorFocused = true
+            }) {
                 InputWarningSheet(message: inputWarningMessage, isPresented: $showInputWarningSheet)
             }
             .sheet(isPresented: $showContactPickerSheet, onDismiss: {
                 isTextEditorFocused = true
             }) {
-                ContactPickerSheet(recentNames: recentContactNames) { selected in
-                    selectContactName(selected)
-                }
+                ContactPickerSheet(recentNames: recentContactNames, onSelect: { selectContactName($0) }, onRemoveRecent: { removeRecentContactName($0) })
+            }
+            .sheet(isPresented: $showCollectionPickerSheet, onDismiss: {
+                isTextEditorFocused = true
+            }) {
+                CollectionPickerSheet(recentNames: recentCollectionNames, onSelect: { selectCollectionName($0) }, onRemoveRecent: { removeRecentCollectionName($0) })
             }
             .sheet(isPresented: $showCustomCategorySheet, onDismiss: {
                 isTextEditorFocused = true
             }) {
-                CustomCategoryEditorSheet(existingName: customCategoryName, reserved: CategoryStore.baseViewCategories) { name in
-                    customCategoryName = name
-                    selectedButton = name
-                }
+                CustomCategoryEditorSheet(
+                    recentNames: recentCustomCategoryNamesForPicker,
+                    reserved: CategoryStore.baseViewCategories,
+                    onSave: { name in
+                        customCategoryName = name
+                        selectedButton = name
+                    },
+                    onRemoveRecent: { removeStoredCustomCategoryFromComposer(named: $0) }
+                )
             }
-            .sheet(item: $linkEditorContext) { context in
+            .sheet(item: $linkEditorContext, onDismiss: {
+                // Interactive dismiss (e.g. swipe) does not run onCancel/onSave; restore composer keyboard.
+                isTextEditorFocused = true
+            }) { context in
                 LinkEditorSheet(context: context, onCancel: {
                     if let url = context.url, !url.isEmpty, context.isURLReadOnly {
                         ignoredLinkURLs.insert(url)
@@ -497,15 +696,108 @@ var body: some View {
             .onAppear {
                 applySharePayloadIfNeeded()
                 loadRecentContactNames()
+                loadRecentCollectionNames()
                 locationService.requestWhenInUseIfNeeded()
+                SkipNoteAutoSaveService.shared.resumeProcessingIfNeeded()
+                draftStore.reloadFromDisk()
+                syncHeaderDoneButtonEnabled()
+            }
+            .onChange(of: openDraftRequestId) { newId in
+                guard let id = newId else { return }
+                if id == activeDraftId {
+                    openDraftRequestId = nil
+                    return
+                }
+                persistComposerAsDraftIfNeeded()
+                loadDraftFromStore(id: id)
+                openDraftRequestId = nil
+            }
+            .onChange(of: isTextEditorFocused) { focused in
+                if focused {
+                    isAddComposerEngaged = true
+                    typingTimer?.invalidate()
+                    typingTimer = nil
+                }
+            }
+            .onChange(of: textEntry) { _ in
+                syncHeaderDoneButtonEnabled()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .addComposerHeaderDoneRequested)) { _ in
+                handleDoneTap()
+            }
+            .onChange(of: selectedTab) { newTab in
+                if newTab != .add {
+                    isTextEditorFocused = false
+                    isAddComposerEngaged = false
+                } else if hasDraftableComposerContent() {
+                    // Leaving Add clears `isAddComposerEngaged` but in-memory composer state can remain
+                    // while other tabs use opacity/hit-testing — bring keyboard + toolbar back with the draft.
+                    isAddComposerEngaged = true
+                    isTextEditorFocused = true
+                }
+            }
+            .onChange(of: selectedAppTab) { newTab in
+                if newTab == .add {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                        isAddComposerEngaged = true
+                        isTextEditorFocused = true
+                    }
+                } else {
+                    isTextEditorFocused = false
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .persistAddComposerDraftIfNeeded)) { _ in
+                persistComposerAsDraftIfNeeded()
             }
             .onChange(of: sharePayload.payload) { _ in
                 applySharePayloadIfNeeded()
             }
-
+            // Keep the root tab bar hidden for the first tap into the empty composer.
+            // Revealing it on `keyboardDidShow` was causing the initial Add UI to flash
+            // open, then collapse back to the minimal placeholder state.
+            .onChange(of: isAddComposerMinimalSurface) { minimal in
+                guard selectedTab == .add else { return }
+                if minimal {
+                    revealAppTabBar = false
+                } else if !isTextEditorFocused {
+                    revealAppTabBar = true
+                }
             }
-            .padding(0)
-        }
+            .onReceive(NotificationCenter.default.publisher(for: .skipNoteAutoSaveDidSucceed)) { note in
+                guard let idString = note.userInfo?["jobId"] as? String,
+                      let jobId = UUID(uuidString: idString) else { return }
+                notesAddedCount += 1
+                UserDefaults.standard.set(true, forKey: "userHasEntries")
+                guard pendingSkipAutoSaveJobId == jobId else { return }
+                pendingSkipAutoSaveJobId = nil
+                isAddComposerEngaged = false
+                if let aid = activeDraftId {
+                    draftStore.remove(id: aid)
+                }
+                activeDraftId = nil
+                textEntry = ""
+                richTextData = nil
+                links = []
+                manualLinks = []
+                photoData = nil
+                selectedImageUrl = nil
+                selectedContactName = nil
+                selectedCollectionName = nil
+                viewModel.imageResults = []
+                AudioServicesPlaySystemSound(1057)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .skipNoteAutoSaveDidFail)) { note in
+                guard let idString = note.userInfo?["jobId"] as? String,
+                      let jobId = UUID(uuidString: idString) else { return }
+                guard pendingSkipAutoSaveJobId == jobId else { return }
+                pendingSkipAutoSaveJobId = nil
+                showError = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                    showError = false
+                }
+            }
+        .padding(0)
     }
 
     struct InputWarningSheet: View {
@@ -553,20 +845,22 @@ var body: some View {
     
     
     
-    func uploadPhoto(_ photoData: Data, completion: @escaping (Result<URL, Error>) -> Void) {
+    func uploadPhoto(_ photoData: Data, showsProgress: Bool = true, completion: @escaping (Result<URL, Error>) -> Void) {
         print("upload started")
-        isLoading = true
-        showError = false
-        uploadSuccess = false
+        if showsProgress {
+            isLoading = true
+            showError = false
+            uploadSuccess = false
 
-        let timeoutInterval = 30.0
+            let timeoutInterval = 30.0
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + timeoutInterval) {
-            if !uploadSuccess {
-                print("upload timeout hit")
-                isLoading = false
-                showError = true
-                isRotating = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeoutInterval) {
+                if !uploadSuccess {
+                    print("upload timeout hit")
+                    isLoading = false
+                    showError = true
+                    isRotating = false
+                }
             }
         }
 
@@ -576,10 +870,12 @@ var body: some View {
         photoRef.putData(photoData, metadata: nil) { metadata, error in
             if let error = error {
                 print("upload error: \(error.localizedDescription)")
-                DispatchQueue.main.async {
-                    isLoading = false
-                    showError = true
-                    isRotating = false
+                if showsProgress {
+                    DispatchQueue.main.async {
+                        isLoading = false
+                        showError = true
+                        isRotating = false
+                    }
                 }
                 completion(.failure(error))
                 return
@@ -588,17 +884,21 @@ var body: some View {
             photoRef.downloadURL { url, error in
                 if let error = error {
                     print("downloadURL error: \(error.localizedDescription)")
-                    DispatchQueue.main.async {
-                        isLoading = false
-                        showError = true
-                        isRotating = false
+                    if showsProgress {
+                        DispatchQueue.main.async {
+                            isLoading = false
+                            showError = true
+                            isRotating = false
+                        }
                     }
                     completion(.failure(error))
                 } else if let url = url {
                     print("upload success)")
-                    DispatchQueue.main.async {
-                        uploadSuccess = true
-                        isLoading = false
+                    if showsProgress {
+                        DispatchQueue.main.async {
+                            uploadSuccess = true
+                            isLoading = false
+                        }
                     }
                     completion(.success(url))
                 }
@@ -643,7 +943,7 @@ var body: some View {
         if let selectedImageUrl = selectedImageUrl, !selectedImageUrl.isEmpty {
             persistRemoteImageIfPossible(from: selectedImageUrl, user: user)
         } else if let photoData = photoData {
-            uploadPhoto(photoData) { result in
+            uploadPhoto(photoData, showsProgress: true) { result in
                 switch result {
                 case .success(let url):
                     saveDataToFirestore(photoURL: url.absoluteString, user: user)
@@ -661,9 +961,15 @@ var body: some View {
         viewModel.imageResults = []
     }
 
-    private func persistRemoteImageIfPossible(from rawURL: String, user: User) {
+    private func persistRemoteImageIfPossible(
+        from rawURL: String,
+        user: User,
+        pendingSnapshot: PendingNoteSave? = nil,
+        isBackgroundSave: Bool = false
+    ) {
+        let showsProgress = !isBackgroundSave
         guard let remoteURL = normalizedRemoteImageURL(from: rawURL) else {
-            saveDataToFirestore(photoURL: rawURL, user: user)
+            saveDataToFirestore(photoURL: rawURL, user: user, pendingSnapshot: pendingSnapshot, isBackgroundSave: isBackgroundSave)
             return
         }
 
@@ -678,22 +984,62 @@ var body: some View {
                   let jpeg = image.jpegData(compressionQuality: 0.85) else {
                 DispatchQueue.main.async {
                     // Fallback to original URL if mirroring fails.
-                    saveDataToFirestore(photoURL: remoteURL.absoluteString, user: user)
+                    saveDataToFirestore(photoURL: remoteURL.absoluteString, user: user, pendingSnapshot: pendingSnapshot, isBackgroundSave: isBackgroundSave)
                 }
                 return
             }
 
             DispatchQueue.main.async {
-                uploadPhoto(jpeg) { result in
+                uploadPhoto(jpeg, showsProgress: showsProgress) { result in
                     switch result {
                     case .success(let uploadedURL):
-                        saveDataToFirestore(photoURL: uploadedURL.absoluteString, user: user)
+                        saveDataToFirestore(photoURL: uploadedURL.absoluteString, user: user, pendingSnapshot: pendingSnapshot, isBackgroundSave: isBackgroundSave)
                     case .failure:
-                        saveDataToFirestore(photoURL: remoteURL.absoluteString, user: user)
+                        saveDataToFirestore(photoURL: remoteURL.absoluteString, user: user, pendingSnapshot: pendingSnapshot, isBackgroundSave: isBackgroundSave)
                     }
                 }
             }
         }.resume()
+    }
+
+    private func makePendingNoteSaveFromComposer() -> PendingNoteSave {
+        let cleanedText = textEntry.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalText = cleanedText.isEmpty && !allLinks.isEmpty ? "Link" : cleanedText
+        return PendingNoteSave(
+            interestingForScore: interestingForScore,
+            finalText: finalText,
+            selectedButton: selectedButton,
+            links: allLinks,
+            richTextData: richTextData,
+            contactName: selectedContactName,
+            collectionName: selectedCollectionName,
+            location: locationService.lastLocation,
+            activeDraftId: activeDraftId
+        )
+    }
+
+    /// Done → image search → Add: save continues off-screen; composer resets immediately for the next note.
+    private func addNoteFromImageSearchConfirmInBackground() {
+        guard let user = Auth.auth().currentUser else { return }
+        let trimmedURL = selectedImageUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmedURL.isEmpty else { return }
+
+        pendingInputWarningAfterImageSearchDismiss = false
+        let snapshot = makePendingNoteSaveFromComposer()
+
+        textEntry = ""
+        richTextData = nil
+        links = []
+        manualLinks = []
+        photoData = nil
+        selectedImageUrl = nil
+        selectedContactName = nil
+        selectedCollectionName = nil
+        activeDraftId = nil
+        viewModel.imageResults = []
+        isTextEditorFocused = true
+
+        persistRemoteImageIfPossible(from: trimmedURL, user: user, pendingSnapshot: snapshot, isBackgroundSave: true)
     }
 
     private func normalizedRemoteImageURL(from rawURL: String) -> URL? {
@@ -858,22 +1204,8 @@ var body: some View {
             firstTimeClicked = false
         }
         isTextEditorFocused = false
+        imageSearchDismissWithoutImageTitle = "Back"
         showImageSearchSheet = true
-    }
-    
-    func handleInfoTap() {
-        print("before onboarding info updates are set to hascompletedonboarding, false and showonboarding true")
-        print("hasCompletedOnboarding")
-        print(self.hasCompletedOnboarding)
-        print("showOnboarding")
-        print(self.showOnboarding)
-        self.showOnboarding.toggle()
-        self.hasCompletedOnboarding = false
-        print("onboarding info pressed")
-        print("hasCompletedOnboarding")
-        print(self.hasCompletedOnboarding)
-        print("showOnboarding")
-        print(self.showOnboarding)
     }
     
     func handleLinkToolbarTap(selectedText: String, range: NSRange) {
@@ -954,10 +1286,97 @@ var body: some View {
         sharePayload.clearPayload()
     }
     
+    private func skipAutoSaveLocationSnapshot() -> SkipNoteLocationSnapshot? {
+        guard let loc = locationService.lastLocation else { return nil }
+        return SkipNoteLocationSnapshot(
+            latitude: loc.coordinate.latitude,
+            longitude: loc.coordinate.longitude,
+            accuracy: loc.horizontalAccuracy,
+            recordedAt: loc.timestamp.timeIntervalSince1970
+        )
+    }
+
+    /// Skip on the Done → image search sheet: queue save with auto-picked image (or text-only if that fails).
+    private func handleSkipAutoSaveAfterSkipTap() {
+        guard let user = Auth.auth().currentUser else { return }
+        pendingInputWarningAfterImageSearchDismiss = false
+        let job = PendingSkipNoteJob(
+            id: UUID(),
+            userId: user.uid,
+            textEntry: textEntry,
+            richTextDataBase64: richTextData?.base64EncodedString(),
+            links: allLinks,
+            selectedButton: selectedButton,
+            interestingForScore: interestingForScore,
+            contactName: selectedContactName,
+            collectionName: selectedCollectionName,
+            location: skipAutoSaveLocationSnapshot()
+        )
+        pendingSkipAutoSaveJobId = job.id
+        showError = false
+        SkipNoteAutoSaveService.shared.enqueue(job)
+    }
+
+    /// Keyboard accessory ✕: return to the idle Add surface (placeholder typing, tab bar hidden until next tap), clearing note text and metadata.
+    func handleClearComposerTap() {
+        isTextEditorFocused = false
+        typingTimer?.invalidate()
+        typingTimer = nil
+        currentPart = 0
+        placeholderText = ""
+        textEntry = ""
+        richTextData = nil
+        links = []
+        manualLinks = []
+        linkAction = nil
+        linkEditorContext = nil
+        ignoredLinkURLs = []
+        photoData = nil
+        selectedImageUrl = nil
+        selectedPhotoItem = nil
+        selectedContactName = nil
+        selectedCollectionName = nil
+        selectedButton = "Story"
+        interestingForScore = 3
+        showImageCarousel = false
+        viewModel.imageResults = []
+        selectedRange = NSRange(location: 0, length: 0)
+        isAddComposerEngaged = false
+        pendingInputWarningAfterImageSearchDismiss = false
+        imageSearchDismissWithoutImageTitle = "Back"
+        syncHeaderDoneButtonEnabled()
+        persistComposerAsDraftIfNeeded()
+        startTyping()
+        // `onChange(isAddComposerMinimalSurface)` hides the root tab bar on minimal; after an explicit
+        // toolbar dismiss we want Add / View / Collections visible again on the launch surface.
+        DispatchQueue.main.async {
+            revealAppTabBar = true
+        }
+    }
+
+    private func syncHeaderDoneButtonEnabled() {
+        let trimmed = textEntry.trimmingCharacters(in: .whitespacesAndNewlines)
+        headerDoneButtonEnabled = !trimmed.isEmpty
+    }
+
     func handleDoneTap() {
-        if textEntry.isEmpty || (photoData == nil && selectedImageUrl == nil) {
-            inputWarningMessage = textEntry.isEmpty ? "Please add some text to your note." : "Please select an image for your note."
-            showInputWarningSheet = true
+        let trimmed = textEntry.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasImage = photoData != nil || selectedImageUrl != nil
+        if trimmed.isEmpty || !hasImage {
+            if trimmed.isEmpty {
+                inputWarningMessage = "Please add some text to your note."
+                showInputWarningSheet = true
+            } else {
+                // Has text but no image — image search with Skip; image warning after dismiss if still no image.
+                inputWarningMessage = "Please select an image for your note."
+                if firstTimeClicked {
+                    firstTimeClicked = false
+                }
+                isTextEditorFocused = false
+                pendingInputWarningAfterImageSearchDismiss = true
+                imageSearchDismissWithoutImageTitle = "Skip"
+                showImageSearchSheet = true
+            }
             print("did not pass done conditions")
         } else {
             addDataToFirestore()
@@ -968,6 +1387,11 @@ var body: some View {
     func handleContactTap() {
         isTextEditorFocused = false
         showContactPickerSheet = true
+    }
+
+    func handleCollectionTap() {
+        isTextEditorFocused = false
+        showCollectionPickerSheet = true
     }
 
     var allLinks: [NoteLink] {
@@ -983,91 +1407,76 @@ var body: some View {
     }
 
 
-    func saveDataToFirestore(photoURL: String? = nil, user: User) {
-        
+    fileprivate func saveDataToFirestore(
+        photoURL: String? = nil,
+        user: User,
+        pendingSnapshot: PendingNoteSave? = nil,
+        isBackgroundSave: Bool = false
+    ) {
+        let snapshot = pendingSnapshot ?? makePendingNoteSaveFromComposer()
         let db = Firestore.firestore()
-        
-        // Convert the user-visible time frame to the storage time frame
-        let storageTimeFrames = ["Week", "Month", "Year"] // This corresponds to your timeFrames
-        let selectedTimeFrameForStorage = storageTimeFrames[selectedTimeFrameIndex] // Convert to the storage format
+        var data = snapshot.buildFirestoreData(photoURL: photoURL, userId: user.uid)
 
-        let cleanedText = textEntry.trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalText = cleanedText.isEmpty && !allLinks.isEmpty ? "Link" : cleanedText
-        
-        var data: [String: Any] = [
-            "userId": user.uid,
-            "field1": finalText,
-            "selectedButton": selectedButton,
-            "timeFrame": selectedTimeFrameForStorage,
-            "createdAt": FieldValue.serverTimestamp()  // Set server timestamp
-        ]
-      
-        
-        isLoading = true
-         showError = false
-         uploadSuccess = false
-        
-        let timeoutInterval = 15.0  // Set the timeout interval to 5 seconds
+        if !isBackgroundSave {
+            isLoading = true
+            showError = false
+            uploadSuccess = false
 
-        
-        DispatchQueue.main.asyncAfter(deadline: .now() + timeoutInterval) {
-            if !uploadSuccess {
-//                 isLoading = false
-//                 showError = true
+            let timeoutInterval = 15.0
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeoutInterval) {
+                if !uploadSuccess {
+                    //                 isLoading = false
+                    //                 showError = true
+                }
             }
         }
-        
-        // Set the photo URL if available
-        if let photoURL = photoURL {
-            data["photoURL"] = photoURL
-        }
-        if !allLinks.isEmpty {
-            data["links"] = allLinks.map { ["id": $0.id, "url": $0.url, "title": $0.title] }
-            data["linkURL"] = allLinks.first?.url
-        }
-        if let richTextData = richTextData {
-            data["field1RichText"] = richTextData.base64EncodedString()
-        }
-        
-        if let contactName = selectedContactName?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !contactName.isEmpty {
-            data["contactName"] = contactName
-        }
-        
-        if let location = locationService.lastLocation {
-            data["location"] = GeoPoint(
-                latitude: location.coordinate.latitude,
-                longitude: location.coordinate.longitude
-            )
-            data["locationAccuracyM"] = location.horizontalAccuracy
-            data["locationRecordedAt"] = Timestamp(date: location.timestamp)
-        }
-        
-        
-        
 
-        db.collection("yourCollection").addDocument(data: data) { error in
-            if let error = error {
-                print("Error adding document: \(error)")
-                isLoading = false
-                showError = true
-                isRotating = false
-                
-            } else {
-                print("Document added successfully")
-                textEntry = ""
-                richTextData = nil
-                links = []
-                manualLinks = []
-                photoData = nil
-                selectedImageUrl = nil
-                selectedContactName = nil
-                notesAddedCount += 1
-                UserDefaults.standard.set(true, forKey: "userHasEntries")
-                uploadSuccess = true
-                isLoading = false
-                
-                isRotating = false
+        let noteRef = db.collection("yourCollection").document()
+        noteRef.setData(data) { error in
+            DispatchQueue.main.async {
+                if let error = error {
+                    print("Error adding document: \(error)")
+                    if isBackgroundSave {
+                        showError = true
+                    } else {
+                        isLoading = false
+                        showError = true
+                    }
+                    isRotating = false
+                } else {
+                    print("Document added successfully")
+                    if let coll = snapshot.collectionName?.trimmingCharacters(in: .whitespacesAndNewlines), !coll.isEmpty {
+                        firestoreManager.ensureNoteInUserSavedCollection(
+                            userId: user.uid,
+                            collectionName: coll,
+                            noteId: noteRef.documentID
+                        )
+                    }
+                    if let aid = snapshot.activeDraftId {
+                        draftStore.remove(id: aid)
+                    }
+                    if isBackgroundSave {
+                        notesAddedCount += 1
+                        UserDefaults.standard.set(true, forKey: "userHasEntries")
+                    } else {
+                        activeDraftId = nil
+                        isAddComposerEngaged = false
+                        textEntry = ""
+                        richTextData = nil
+                        links = []
+                        manualLinks = []
+                        photoData = nil
+                        selectedImageUrl = nil
+                        selectedContactName = nil
+                        selectedCollectionName = nil
+                        notesAddedCount += 1
+                        UserDefaults.standard.set(true, forKey: "userHasEntries")
+                        uploadSuccess = true
+                        isLoading = false
+                    }
+                    isRotating = false
+                }
             }
         }
     }
@@ -1093,15 +1502,29 @@ var body: some View {
     private func recentContactsDefaultsKey(userId: String) -> String {
         "recentContacts.\(userId)"
     }
+
+    private func recentCollectionsDefaultsKey(userId: String) -> String {
+        "recentCollections.\(userId)"
+    }
     
     private func loadRecentContactNames() {
         guard let userId = Auth.auth().currentUser?.uid else { return }
         recentContactNames = UserDefaults.standard.stringArray(forKey: recentContactsDefaultsKey(userId: userId)) ?? []
     }
+
+    private func loadRecentCollectionNames() {
+        guard let userId = Auth.auth().currentUser?.uid else { return }
+        recentCollectionNames = UserDefaults.standard.stringArray(forKey: recentCollectionsDefaultsKey(userId: userId)) ?? []
+    }
     
     private func persistRecentContactNames() {
         guard let userId = Auth.auth().currentUser?.uid else { return }
         UserDefaults.standard.set(recentContactNames, forKey: recentContactsDefaultsKey(userId: userId))
+    }
+
+    private func persistRecentCollectionNames() {
+        guard let userId = Auth.auth().currentUser?.uid else { return }
+        UserDefaults.standard.set(recentCollectionNames, forKey: recentCollectionsDefaultsKey(userId: userId))
     }
     
     private func selectContactName(_ name: String) {
@@ -1120,6 +1543,121 @@ var body: some View {
             recentContactNames = Array(recentContactNames.prefix(25))
         }
         persistRecentContactNames()
+    }
+
+    private func selectCollectionName(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        selectedCollectionName = trimmed
+        firestoreManager.recordRecentCollectionPickerName(trimmed)
+        loadRecentCollectionNames()
+    }
+
+    private func removeRecentContactName(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let normalized = trimmed.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        recentContactNames.removeAll { existing in
+            existing.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current) == normalized
+        }
+        persistRecentContactNames()
+    }
+
+    private func removeRecentCollectionName(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let normalized = trimmed.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        recentCollectionNames.removeAll { existing in
+            existing.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current) == normalized
+        }
+        persistRecentCollectionNames()
+    }
+
+    private func removeStoredCustomCategoryFromComposer(named name: String) {
+        let sanitized = CategoryStore.sanitizeCustomCategoryInput(name)
+        guard !sanitized.isEmpty else { return }
+        guard let stored = CategoryStore.customCategoryDisplayName(from: customCategoryName),
+              CategoryStore.normalizedKey(stored) == CategoryStore.normalizedKey(sanitized) else {
+            return
+        }
+        customCategoryName = ""
+        let buttons = CategoryStore.addCategories(custom: customCategoryName)
+        if !buttons.contains(selectedButton) {
+            selectedButton = buttons.first ?? "Story"
+        }
+    }
+
+    private func hasDraftableComposerContent() -> Bool {
+        let trimmed = textEntry.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return true }
+        if photoData != nil { return true }
+        if let url = selectedImageUrl, !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        if !manualLinks.isEmpty || !links.isEmpty { return true }
+        if let c = selectedContactName?.trimmingCharacters(in: .whitespacesAndNewlines), !c.isEmpty { return true }
+        if let coll = selectedCollectionName?.trimmingCharacters(in: .whitespacesAndNewlines), !coll.isEmpty { return true }
+        return false
+    }
+
+    /// Persists the Add composer as a local draft (background, tab switch via opening another draft, etc.).
+    private func persistComposerAsDraftIfNeeded() {
+        if pendingSkipAutoSaveJobId != nil { return }
+        if isLoading { return }
+        let uid = Auth.auth().currentUser?.uid ?? NoteDraftStore.anonymousDraftsUserId
+
+        if !hasDraftableComposerContent() {
+            if let aid = activeDraftId {
+                draftStore.remove(id: aid)
+                activeDraftId = nil
+            }
+            return
+        }
+
+        let draftId = activeDraftId ?? UUID()
+        var photoB64: String?
+        if let photoData, photoData.count <= 12_000_000 {
+            photoB64 = photoData.base64EncodedString()
+        }
+
+        let draft = NoteDraft(
+            id: draftId,
+            userId: uid,
+            updatedAt: Date().timeIntervalSince1970,
+            textEntry: textEntry,
+            richTextDataBase64: richTextData?.base64EncodedString(),
+            manualLinks: manualLinks,
+            detectedLinks: links,
+            selectedButton: selectedButton,
+            interestingForScore: interestingForScore,
+            selectedImageUrl: selectedImageUrl,
+            photoDataBase64: photoB64,
+            contactName: selectedContactName,
+            collectionName: selectedCollectionName
+        )
+        draftStore.upsert(draft)
+        activeDraftId = draftId
+    }
+
+    private func loadDraftFromStore(id: UUID) {
+        guard let d = draftStore.draft(id: id) else { return }
+        textEntry = d.textEntry
+        richTextData = d.richTextDataBase64.flatMap { Data(base64Encoded: $0) }
+        manualLinks = d.manualLinks
+        links = d.detectedLinks
+        selectedButton = d.selectedButton
+        interestingForScore = d.interestingForScore
+        selectedImageUrl = d.selectedImageUrl
+        photoData = d.photoDataBase64.flatMap { Data(base64Encoded: $0) }
+        selectedContactName = d.contactName
+        selectedCollectionName = d.collectionName
+        activeDraftId = d.id
+        ignoredLinkURLs = []
+        linkAction = nil
+        linkEditorContext = nil
+        viewModel.imageResults = []
+        showImageCarousel = false
+        isAddComposerEngaged = true
+        isTextEditorFocused = true
     }
    
 }
@@ -1218,9 +1756,10 @@ struct BulletTextView: UIViewRepresentable {
     struct AccessoryActions {
         var onPhoto: () -> Void
         var onWand: () -> Void
-        var onInfo: () -> Void
-        var onDone: () -> Void
+        /// Trailing ✕ on the main accessory bar: dismiss keyboard and reset the composer to the idle Add state.
+        var onClearComposer: () -> Void
         var onContact: () -> Void
+        var onCollection: () -> Void
         var onLink: (_ selectedText: String, _ range: NSRange) -> Void
         var onDetectedLink: (_ url: String, _ range: NSRange) -> Void
     }
@@ -1256,6 +1795,7 @@ struct BulletTextView: UIViewRepresentable {
     }
     
     func updateUIView(_ uiView: UITextView, context: Context) {
+        context.coordinator.parent = self
         context.coordinator.actions = actions
         if uiView.text != text {
             uiView.attributedText = NSAttributedString(
@@ -1278,9 +1818,12 @@ struct BulletTextView: UIViewRepresentable {
         
         if isFocused {
             if !uiView.isFirstResponder {
-                uiView.becomeFirstResponder()
+                DispatchQueue.main.async {
+                    uiView.becomeFirstResponder()
+                }
             }
-        } else if uiView.isFirstResponder {
+        } else         if uiView.isFirstResponder {
+            context.coordinator.intentionalResignPending = true
             uiView.resignFirstResponder()
         }
     }
@@ -1292,6 +1835,8 @@ struct BulletTextView: UIViewRepresentable {
     class Coordinator: NSObject, UITextViewDelegate {
         var parent: BulletTextView
         var actions: AccessoryActions
+        /// Set only when `updateUIView` calls `resignFirstResponder()` so `textViewDidEndEditing` can sync SwiftUI. Other ends (tab bar, layout) re-focus if SwiftUI still wants the keyboard.
+        var intentionalResignPending = false
         weak var textView: UITextView?
         private var lastText: String = ""
         private var isApplyingAutoBullet = false
@@ -1318,11 +1863,11 @@ struct BulletTextView: UIViewRepresentable {
             toolbar.sizeToFit()
             
             let spacer = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
-            let doneItem = UIBarButtonItem(
-                title: "Done",
+            let exitFormattingItem = UIBarButtonItem(
+                image: UIImage(systemName: "checkmark.circle.fill"),
                 style: .done,
                 target: self,
-                action: #selector(doneTapped)
+                action: #selector(closeFormattingTapped)
             )
             
             if isFormatting {
@@ -1372,7 +1917,7 @@ struct BulletTextView: UIViewRepresentable {
                     outdentItem,
                     bulletItem,
                     spacer,
-                    doneItem
+                    exitFormattingItem
                 ]
                 updateHeadingButtonState()
                 updateTextStyleButtonStates()
@@ -1401,27 +1946,33 @@ struct BulletTextView: UIViewRepresentable {
                     target: self,
                     action: #selector(contactTapped)
                 )
+                let collectionItem = UIBarButtonItem(
+                    image: UIImage(systemName: "rectangle.stack"),
+                    style: .plain,
+                    target: self,
+                    action: #selector(collectionTapped)
+                )
                 let formattingItem = UIBarButtonItem(
                     image: UIImage(systemName: "textformat.size"),
                     style: .plain,
                     target: self,
                     action: #selector(formattingTapped)
                 )
-                let infoItem = UIBarButtonItem(
-                    image: UIImage(systemName: "info.circle"),
+                let clearComposerItem = UIBarButtonItem(
+                    image: UIImage(systemName: "xmark"),
                     style: .plain,
                     target: self,
-                    action: #selector(infoTapped)
+                    action: #selector(clearComposerTapped)
                 )
                 toolbar.items = [
                     photoItem,
                     wandItem,
                     linkItem,
                     contactItem,
+                    collectionItem,
                     formattingItem,
-                    infoItem,
                     spacer,
-                    doneItem
+                    clearComposerItem
                 ]
             }
             
@@ -1488,27 +2039,37 @@ struct BulletTextView: UIViewRepresentable {
             actions.onWand()
         }
         
-        @objc private func infoTapped() {
-            actions.onInfo()
-        }
-        
         @objc private func contactTapped() {
             actions.onContact()
         }
-        
-        @objc private func doneTapped() {
-            actions.onDone()
+
+        @objc private func collectionTapped() {
+            actions.onCollection()
+        }
+
+        @objc private func clearComposerTapped() {
+            actions.onClearComposer()
         }
         
         func textViewDidBeginEditing(_ textView: UITextView) {
+            intentionalResignPending = false
             if !parent.isFocused {
                 parent.isFocused = true
             }
         }
-        
+
         func textViewDidEndEditing(_ textView: UITextView) {
-            if parent.isFocused {
-                parent.isFocused = false
+            if intentionalResignPending {
+                intentionalResignPending = false
+                if parent.isFocused {
+                    parent.isFocused = false
+                }
+                return
+            }
+            guard parent.isFocused else { return }
+            DispatchQueue.main.async { [weak self, weak tv = textView] in
+                guard let self, let tv, self.parent.isFocused, !tv.isFirstResponder else { return }
+                tv.becomeFirstResponder()
             }
         }
         

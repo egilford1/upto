@@ -10,10 +10,9 @@ import SwiftUI
 import UIKit
 
 struct ImageSearchSheet: View {
-    /// Flip to `true` to show Serper autocomplete under the search bar again (logic stays in place).
-    private let showImageSearchAutocompleteList = false
-
     let textEntry: String
+    /// Keyboard accessory + bottom link label: `"Back"` when opened from the wand (or editor); `"Skip"` when nudged from Done without a note/image.
+    let dismissWithoutImageTitle: String
     @StateObject private var viewModel = ImageSearchViewModel()
     @Binding var selectedImageUrl: String?
     @Binding var showSheet: Bool
@@ -23,13 +22,27 @@ struct ImageSearchSheet: View {
 
     /// Fixed height for the omnibox row so typing / autosuggest never shifts the search bar vertically.
     private let imageSearchOmniboxHeight: CGFloat = 44
-    @State private var imageSearchLoadingSpinner = false
+    /// When title is `Skip` (Done flow), invoked before dismiss so the host can save without a manual image pick.
+    let onSkipAutoSave: (() -> Void)?
+    /// When title is `Skip` (Done flow), invoked after the user picks an image and taps Add — same save as tapping Done with text + image.
+    let onConfirmImageSaveNote: (() -> Void)?
 
-    init(textEntry: String, selectedImageUrl: Binding<String?>, showSheet: Binding<Bool>) {
+    init(
+        textEntry: String,
+        selectedImageUrl: Binding<String?>,
+        showSheet: Binding<Bool>,
+        dismissWithoutImageTitle: String = "Back",
+        onSkipAutoSave: (() -> Void)? = nil,
+        onConfirmImageSaveNote: (() -> Void)? = nil
+    ) {
         self.textEntry = textEntry
+        self.dismissWithoutImageTitle = dismissWithoutImageTitle
+        self.onSkipAutoSave = onSkipAutoSave
+        self.onConfirmImageSaveNote = onConfirmImageSaveNote
         self._selectedImageUrl = selectedImageUrl
         self._showSheet = showSheet
-//        self._searchText = State(initialValue: textEntry) // Start with text entry as query
+        let initialQuery = Self.collapsedSearchInput(textEntry).trimmingCharacters(in: .whitespacesAndNewlines)
+        self._searchText = State(initialValue: initialQuery)
     }
 
     var body: some View {
@@ -40,17 +53,23 @@ struct ImageSearchSheet: View {
             VStack(spacing: 0) {
                 searchChromeHeader
                     .layoutPriority(2)
-                    .zIndex(1)
+                    .zIndex(2)
 
-                if showImageSearchAutocompleteList, searchFieldFocused, !viewModel.autocompleteSuggestions.isEmpty {
-                    spotifyStyleSuggestionsList
-                        .layoutPriority(2)
-                        .zIndex(1)
+                // Keep autocomplete out of the vertical flex chain: inserting rows here was shrinking
+                // the ScrollView when suggestions arrived, which relayouted the sheet (often reads as
+                // the omnibox “jumping”) and pushed the grid down. Overlay instead so geometry stays stable.
+                ZStack(alignment: .top) {
+                    imageResultsScroll
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+                    if searchFieldFocused, !viewModel.autocompleteSuggestions.isEmpty {
+                        imageSearchAutocompleteList
+                            .zIndex(1)
+                            .transaction { $0.animation = nil }
+                    }
                 }
-
-                imageResultsScroll
-                    .layoutPriority(0)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .layoutPriority(0)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 if !searchFieldFocused {
                     keyboardDismissedBottomActions
@@ -67,9 +86,9 @@ struct ImageSearchSheet: View {
             )
         }
         .onAppear {
-            let q = textEntry.trimmingCharacters(in: .whitespacesAndNewlines)
+            let q = queryForSearchRequest
             if !q.isEmpty {
-                viewModel.fetchImageData(query: textEntry)
+                viewModel.fetchImageData(query: q)
             }
             DispatchQueue.main.async {
                 searchFieldFocused = true
@@ -79,7 +98,6 @@ struct ImageSearchSheet: View {
             viewModel.clearAutocompleteSuggestions()
         }
         .onChange(of: searchText) { newValue in
-            guard showImageSearchAutocompleteList else { return }
             viewModel.requestAutocompleteSuggestions(for: Self.collapsedSearchInput(newValue))
         }
         .onChange(of: searchFieldFocused) { isFocused in
@@ -99,24 +117,29 @@ struct ImageSearchSheet: View {
                 onSubmit: submitImageSearch,
                 isImageSearchLoading: viewModel.isImageSearchLoading,
                 hasSelectedImage: hasSelectedImageForToolbar,
+                dismissWithoutImageTitle: dismissWithoutImageTitle,
                 onAdd: confirmAddImageTapped,
-                onSkip: skipImageSearch
+                onDismissWithoutConfirming: skipImageSearch
             )
             .frame(height: imageSearchOmniboxHeight)
             .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(alignment: .center, spacing: 6) {
-                if hasText {
-                    Button(action: clearSearchText) {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 17))
-                            .symbolRenderingMode(.hierarchical)
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
+                // Reserve width so the omnibox doesn’t reflow when the clear control appears on first character.
+                Color.clear
                     .frame(width: 28, height: 28)
-                    .accessibilityLabel("Clear search")
-                }
+                    .overlay {
+                        if hasText {
+                            Button(action: clearSearchText) {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 17))
+                                    .symbolRenderingMode(.hierarchical)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Clear search")
+                        }
+                    }
 
                 Button(action: submitImageSearch) {
                     ZStack {
@@ -141,30 +164,47 @@ struct ImageSearchSheet: View {
         .padding(.top, 8)
     }
 
-    private var spotifyStyleSuggestionsList: some View {
-        VStack(spacing: 0) {
-            ForEach(viewModel.autocompleteSuggestions, id: \.self) { suggestion in
+    /// Full-width rows under the omnibox (Spotify-style); grouped background matches sheet chrome.
+    private var imageSearchAutocompleteList: some View {
+        let suggestions = viewModel.autocompleteSuggestions
+        return VStack(spacing: 0) {
+            ForEach(suggestions.indices, id: \.self) { index in
+                let suggestion = suggestions[index]
                 VStack(spacing: 0) {
                     Button {
                         applySuggestionAndSearch(suggestion)
                     } label: {
-                        suggestionLabel(suggestion: suggestion)
-                            .font(.system(size: 16))
-                            .foregroundStyle(.primary)
-                            .multilineTextAlignment(.leading)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.vertical, 14)
-                            .padding(.horizontal, 16)
-                            .background(Color(.systemBackground))
+                        HStack(alignment: .center, spacing: 10) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(.tertiary)
+                                .frame(width: 22, alignment: .center)
+
+                            suggestionLabel(suggestion: suggestion)
+                                .font(.subheadline)
+                                .foregroundStyle(.primary)
+                                .multilineTextAlignment(.leading)
+                                .lineLimit(2)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.vertical, 12)
+                        .padding(.horizontal, 14)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
 
-                    Divider()
+                    if index < suggestions.count - 1 {
+                        Divider()
+                            .padding(.leading, 14 + 22 + 10)
+                    }
                 }
             }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
         .transaction { $0.animation = nil }
     }
 
@@ -209,9 +249,22 @@ struct ImageSearchSheet: View {
             .disabled(viewModel.isImageSearchLoading)
             .opacity(viewModel.isImageSearchLoading ? 0.35 : 1)
 
+            if !viewModel.isImageSearchLoading, viewModel.imageResults.isEmpty, queryForSearchRequest.isEmpty {
+                Text("Search for an image to add to your note.")
+                    .font(.title3)
+                    .foregroundStyle(.black)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 32)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(.systemBackground))
+                    .allowsHitTesting(false)
+            }
+
             if viewModel.isImageSearchLoading {
                 VStack(spacing: 18) {
-                    LoadingView(isRotating: $imageSearchLoadingSpinner)
+                    LoadingView()
                     Text("Searching for images...")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.secondary)
@@ -229,20 +282,24 @@ struct ImageSearchSheet: View {
         return !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    /// Shown when the keyboard is dismissed; keyboard accessory still has Add/Skip while typing.
+    /// Shown when the keyboard is dismissed; keyboard accessory still has Add + Back/Skip while typing.
     private var keyboardDismissedBottomActions: some View {
         VStack(spacing: 12) {
             if !viewModel.isImageSearchLoading, hasSelectedImageForToolbar {
                 addCapsuleButton
             }
             Button(action: skipImageSearch) {
-                Text("Skip")
+                Text(dismissWithoutImageTitle)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .underline()
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Skip adding an image")
+            .accessibilityLabel(
+                dismissWithoutImageTitle == "Skip"
+                    ? "Skip adding an image"
+                    : "Go back without adding an image"
+            )
         }
         .padding(.top, 8)
         .padding(.bottom, 20)
@@ -279,6 +336,9 @@ struct ImageSearchSheet: View {
     }
 
     private func skipImageSearch() {
+        if dismissWithoutImageTitle == "Skip" {
+            onSkipAutoSave?()
+        }
         selectedImageUrl = nil
         showSheet = false
     }
@@ -287,6 +347,7 @@ struct ImageSearchSheet: View {
         if selectedImageUrl == nil {
             showImageSelectionWarning = true
         } else {
+            onConfirmImageSaveNote?()
             showSheet = false
         }
     }
@@ -347,7 +408,7 @@ struct ImageSearchSheet: View {
     }
 }
 
-// MARK: - Single-line omnibox (fixed height); Return runs search. Keyboard toolbar: Add / Skip.
+// MARK: - Single-line omnibox (fixed height); Return runs search. Keyboard toolbar: Add / Back or Skip.
 
 private struct ChromeOmniboxSearchField: UIViewRepresentable {
     @Binding var text: String
@@ -356,8 +417,9 @@ private struct ChromeOmniboxSearchField: UIViewRepresentable {
     var onSubmit: () -> Void
     var isImageSearchLoading: Bool
     var hasSelectedImage: Bool
+    var dismissWithoutImageTitle: String
     var onAdd: () -> Void
-    var onSkip: () -> Void
+    var onDismissWithoutConfirming: () -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -398,7 +460,7 @@ private struct ChromeOmniboxSearchField: UIViewRepresentable {
         ph.isHidden = !text.isEmpty
 
         tv.inputAccessoryView = context.coordinator.buildKeyboardToolbar()
-        context.coordinator.lastToolbarState = (isImageSearchLoading, hasSelectedImage)
+        context.coordinator.lastToolbarState = (isImageSearchLoading, hasSelectedImage, dismissWithoutImageTitle)
 
         return tv
     }
@@ -410,7 +472,7 @@ private struct ChromeOmniboxSearchField: UIViewRepresentable {
         }
         context.coordinator.placeholderLabel?.isHidden = !text.isEmpty
 
-        let newToolbarState = (isImageSearchLoading, hasSelectedImage)
+        let newToolbarState = (isImageSearchLoading, hasSelectedImage, dismissWithoutImageTitle)
         if context.coordinator.lastToolbarState.map({ $0 != newToolbarState }) ?? true {
             context.coordinator.lastToolbarState = newToolbarState
             uiView.inputAccessoryView = context.coordinator.buildKeyboardToolbar()
@@ -433,8 +495,8 @@ private struct ChromeOmniboxSearchField: UIViewRepresentable {
         var parent: ChromeOmniboxSearchField
         weak var placeholderLabel: UILabel?
         var appliedSwiftUIFocus = false
-        /// (isLoading, hasSelectedImage) — rebuild accessory when either changes.
-        var lastToolbarState: (Bool, Bool)?
+        /// (isLoading, hasSelectedImage, dismissTitle) — rebuild accessory when any changes.
+        var lastToolbarState: (Bool, Bool, String)?
 
         init(parent: ChromeOmniboxSearchField) {
             self.parent = parent
@@ -446,25 +508,23 @@ private struct ChromeOmniboxSearchField: UIViewRepresentable {
             toolbar.sizeToFit()
             let spacer = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
 
+            let dismissTitle = parent.dismissWithoutImageTitle
             if parent.isImageSearchLoading {
-                // While fetching: only Skip, trailing (far right).
-                let skip = UIBarButtonItem(title: "Skip", style: .done, target: self, action: #selector(skipTapped))
-                toolbar.items = [spacer, skip]
+                let dismiss = UIBarButtonItem(title: dismissTitle, style: .done, target: self, action: #selector(dismissWithoutConfirmingTapped))
+                toolbar.items = [spacer, dismiss]
             } else if parent.hasSelectedImage {
-                // After search + image chosen: Add primary far right; Skip to its left.
-                let skip = UIBarButtonItem(title: "Skip", style: .plain, target: self, action: #selector(skipTapped))
+                let dismiss = UIBarButtonItem(title: dismissTitle, style: .plain, target: self, action: #selector(dismissWithoutConfirmingTapped))
                 let add = UIBarButtonItem(title: "Add", style: .done, target: self, action: #selector(addTapped))
-                toolbar.items = [spacer, skip, add]
+                toolbar.items = [spacer, dismiss, add]
             } else {
-                // Results visible but no selection yet: only Skip (far right).
-                let skip = UIBarButtonItem(title: "Skip", style: .done, target: self, action: #selector(skipTapped))
-                toolbar.items = [spacer, skip]
+                let dismiss = UIBarButtonItem(title: dismissTitle, style: .done, target: self, action: #selector(dismissWithoutConfirmingTapped))
+                toolbar.items = [spacer, dismiss]
             }
             return toolbar
         }
 
-        @objc private func skipTapped() {
-            parent.onSkip()
+        @objc private func dismissWithoutConfirmingTapped() {
+            parent.onDismissWithoutConfirming()
         }
 
         @objc private func addTapped() {

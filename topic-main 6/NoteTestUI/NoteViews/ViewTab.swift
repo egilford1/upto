@@ -5,18 +5,26 @@ import UIKit
 import FirebaseFirestore
 import FirebaseAuth
 
-enum SortOption {
-    case relevance, chronological
-}
-
 struct ViewTab: View {
     @ObservedObject var firestoreManager:FirestoreManager
     
     @State private var selectedTimeFrame: String = "All" // Default to "Day"
-    @State private var sortOption: SortOption = .relevance  // Default sort option
-    @Binding var selectedTab: Tab
+    @AppStorage(ViewNotesSortOption.appStorageKey) private var sortOptionRaw: String = ViewNotesSortOption.boosted.rawValue
+    private var notesSortMode: ViewNotesSortOption {
+        ViewNotesSortOption(rawValue: sortOptionRaw) ?? .boosted
+    }
+    private var notesSortBinding: Binding<ViewNotesSortOption> {
+        Binding(
+            get: { ViewNotesSortOption(rawValue: sortOptionRaw) ?? .boosted },
+            set: { sortOptionRaw = $0.rawValue }
+        )
+    }
+    var onSwipeToAdd: () -> Void = {}
     @Binding var selectedDetailEntry: NoteEntry?
     @Binding var isShowingDetail: Bool
+    @Binding var notesAddedCount: Int
+    @Binding var selectedAppTab: AppTab
+    @EnvironmentObject private var draftStore: NoteDraftStore
     @AppStorage(CategoryStore.customCategoryDefaultsKey) private var customCategoryName: String = ""
     private var categories: [String] { CategoryStore.viewCategories(custom: customCategoryName) }
     let placeholderText = "Add more notes here"
@@ -36,50 +44,30 @@ struct ViewTab: View {
     @State var errorMessage:AppError? = nil
     @State private var categorizedEntries: [String: [NoteEntry]] = [:]
     
-    // Sort function
-    private func sortNotes(entries: [NoteEntry]) -> [NoteEntry] {
-        // First, calculate scores and log them
-        let entriesWithScores = entries.map { entry -> (NoteEntry, Double) in
-            let score = calculateScore(for: entry)
-            print("Entry ID: \(entry.id ?? "unknown"), Score: \(score)")
-            return (entry, score)
-        }
-
-        // Then, sort based on the selected sorting option
-        switch sortOption {
-        case .relevance:
-            return entriesWithScores.sorted { $0.1 > $1.1 }.map { $0.0 }
-        case .chronological:
-            return entriesWithScores.sorted { $0.0.createdAt.dateValue() > $1.0.createdAt.dateValue() }.map { $0.0 }
-        }
-    }
-    
     @State var selectedNote:NoteEntry? = nil
     
     var body: some View {
         NavigationView {
-            ZStack {
+            VStack(spacing: 0) {
+                TabHeaderView(
+                    selectedTab: .constant(.add),
+                    notesAddedCount: $notesAddedCount,
+                    showDraftsTab: false,
+                    isViewNotesScreen: true,
+                    showsBack: isShowingDetail,
+                    onBack: {
+                        isShowingDetail = false
+                        selectedDetailEntry = nil
+                    },
+                    onSwitchToView: {},
+                    onSwitchToAdd: { selectedAppTab = .add },
+                    viewNotesSort: notesSortBinding
+                )
+                ZStack {
                 ScrollView {
                     TimeFrameSelectionView(selectedTimeFrame: $selectedTimeFrame)
                     
                     VStack(alignment: .leading, spacing: 15) {
-                        let collections = (firestoreManager.confirmedClusters + firestoreManager.autoSemanticClusters)
-                            .sorted { (a, b) in
-                                let ad = a.lastNoteAt?.dateValue() ?? Date.distantPast
-                                let bd = b.lastNoteAt?.dateValue() ?? Date.distantPast
-                                return ad > bd
-                            }
-                        
-                        if !collections.isEmpty {
-                            CollectionsCarouselView(
-                                title: "Collections",
-                                clusters: collections,
-                                entries: firestoreManager.entries,
-                                firestoreManager: firestoreManager
-                            )
-                            .padding(.top, 6)
-                        }
-                        
                         if !firestoreManager.shortlist.isEmpty {
                             ShortlistView(shortlist: $firestoreManager.shortlist,isSavedShortList: $isSavedShortlist,name: $name,showNameChange: $showNameChange) {
                                 let ids = firestoreManager.shortlist.map { $0.id ?? "" }
@@ -138,6 +126,7 @@ struct ViewTab: View {
                     EmptyView()
                 }
                 .hidden()
+                }
             }
             .navigationBarHidden(true)
         }
@@ -168,21 +157,25 @@ struct ViewTab: View {
 //                }
 //            })
             .sheet(isPresented: $showNameChange) {
-                AddShortListNameView(onTapSave: { text in
-                    showNameChange.toggle()
-                    name = text
-//                    let ids = shortlist.map { $0.id ?? "" }
-//                    showNameChange.toggle()
-//                    if let userId = Auth.auth().currentUser?.uid {
-//                       let error = firestoreManager.createShortList(name: text, ids: ids, userId: userId)
-//                        if !error.isEmpty {
-//                            errorMessage = AppError(errorMessage: error)
-//                        } else {
-//                            name = text
-//                            isSavedShortlist = true
-//                        }
-//                    }
-                })
+                AddShortListNameView(
+                    existingCollectionNames: firestoreManager.allFolders.compactMap(\.id).filter { !$0.isEmpty },
+                    onSelectExisting: { collectionName in
+                        showNameChange = false
+                        let err = firestoreManager.appendEntriesToShortList(collectionName: collectionName, entriesToAdd: firestoreManager.shortlist)
+                        if err.isEmpty {
+                            name = ""
+                            isSavedShortlist = false
+                            firestoreManager.shortlist.removeAll()
+                            showsuccess = true
+                        } else {
+                            errorMessage = AppError(errorMessage: err)
+                        }
+                    },
+                    onTapSave: { text in
+                        showNameChange = false
+                        name = text
+                    }
+                )
             }
             .sheet(item: $errorMessage, content: { message in
                 AppErrorView(errorName: $errorMessage)
@@ -193,12 +186,12 @@ struct ViewTab: View {
             .gesture(
                 DragGesture().onEnded { value in
                     if value.translation.width > 100 {
-                        // Swipe from left to right
-                        selectedTab = .add // Switch to the add tab
+                        onSwipeToAdd()
                     }
                 }
             )
             .onAppear {
+                draftStore.reloadFromDisk()
                 print("test")
                 rebuildCategoryBuckets(from: firestoreManager.entries)
                         if !isSignIn { // Assuming onboarding should show only when user is signed in
@@ -228,7 +221,7 @@ struct ViewTab: View {
             .onChange(of: selectedTimeFrame) { _ in
                 rebuildCategoryBuckets(from: firestoreManager.entries)
             }
-            .onChange(of: sortOption) { _ in
+            .onChange(of: sortOptionRaw) { _ in
                 rebuildCategoryBuckets(from: firestoreManager.entries)
             }
             .onChange(of: firestoreManager.allFolders) { newFolders in
@@ -253,19 +246,7 @@ struct ViewTab: View {
     private func rebuildCategoryBuckets(from entries: [NoteEntry]) {
         let inTimeframe = entries.filter(isEntryWithinTimeFrame)
         let sortedByCategory: [String: [NoteEntry]] = Dictionary(grouping: inTimeframe, by: { $0.selectedButton }).mapValues { categoryEntries in
-            switch sortOption {
-            case .chronological:
-                return categoryEntries.sorted { $0.createdAt.dateValue() > $1.createdAt.dateValue() }
-            case .relevance:
-                let scores = Dictionary(uniqueKeysWithValues: categoryEntries.map { entry in
-                    (entry.id ?? UUID().uuidString, calculateScore(for: entry))
-                })
-                return categoryEntries.sorted {
-                    let left = scores[$0.id ?? ""] ?? 0
-                    let right = scores[$1.id ?? ""] ?? 0
-                    return left > right
-                }
-            }
+            sortedNoteEntries(categoryEntries, mode: notesSortMode)
         }
         categorizedEntries = sortedByCategory
     }
@@ -402,10 +383,13 @@ struct ViewTab_Previews: PreviewProvider {
     static var previews: some View {
         ViewTab(
             firestoreManager: FirestoreManager(),
-            selectedTab: .constant(.view),
+            onSwipeToAdd: {},
             selectedDetailEntry: .constant(nil),
-            isShowingDetail: .constant(false)
+            isShowingDetail: .constant(false),
+            notesAddedCount: .constant(0),
+            selectedAppTab: .constant(.view)
         )
+        .environmentObject(NoteDraftStore.shared)
     }
 }
 

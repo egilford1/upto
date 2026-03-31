@@ -3,6 +3,14 @@ import SwiftUI
 struct ContactPickerSheet: View {
     let recentNames: [String]
     let onSelect: (String) -> Void
+    /// Remove this name from the persisted “recent” list only (does not change the current note selection).
+    var onRemoveRecent: ((String) -> Void)? = nil
+    var navigationTitle: String = "Add contact"
+    /// Leading bar button (e.g. "Back" for shared-note import, "Cancel" elsewhere).
+    var leadingToolbarTitle: String = "Cancel"
+    /// When true, shows a trailing Skip control; `onSkip` runs after the sheet dismisses.
+    var showsSkip: Bool = false
+    var onSkip: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var query: String = ""
@@ -73,31 +81,58 @@ struct ContactPickerSheet: View {
 
                 Section(header: Text(recentNames.isEmpty ? "No recent contacts yet" : "Recent")) {
                     ForEach(filteredRecentNames, id: \.self) { name in
-                        Button {
-                            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard !trimmed.isEmpty else { return }
-                            onSelect(trimmed)
-                            dismiss()
-                        } label: {
-                            HStack(spacing: 10) {
-                                ContactInitialsBadge(name: name, size: 28)
-                                Text(name)
-                                    .foregroundColor(.black)
-                                Spacer()
-                            }
-                            .padding(.vertical, 2)
-                        }
+                        recentRow(name: name)
                     }
                 }
             }
             .listStyle(.insetGrouped)
-            .navigationTitle("Add contact")
+            .navigationTitle(navigationTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button(leadingToolbarTitle) { dismiss() }
+                }
+                if showsSkip {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Skip") {
+                            dismiss()
+                            DispatchQueue.main.async {
+                                onSkip?()
+                            }
+                        }
+                    }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func recentRow(name: String) -> some View {
+        let base = HStack(spacing: 10) {
+            ContactInitialsBadge(name: name, size: 28)
+            Text(name)
+                .foregroundColor(.black)
+            Spacer()
+        }
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            onSelect(trimmed)
+            dismiss()
+        }
+
+        if let onRemoveRecent {
+            base.swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                Button(role: .destructive) {
+                    onRemoveRecent(name)
+                } label: {
+                    Label("Remove", systemImage: "trash")
+                }
+            }
+        } else {
+            base
         }
     }
 }

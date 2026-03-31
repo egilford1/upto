@@ -20,6 +20,12 @@ struct NoteDetailView: View {
     @State private var showNameChange = false
     @AppStorage(CategoryStore.customCategoryDefaultsKey) private var customCategoryName: String = ""
     private var categories: [String] { CategoryStore.viewCategories(custom: customCategoryName) }
+    private var recentCustomCategoryNamesForPicker: [String] {
+        guard let name = CategoryStore.customCategoryDisplayName(from: customCategoryName), !name.isEmpty else {
+            return []
+        }
+        return [name]
+    }
     @State private var showCustomCategorySheet: Bool = false
 
     // Image editing state
@@ -33,6 +39,32 @@ struct NoteDetailView: View {
 
     @EnvironmentObject var vm: FirestoreManager
     @State var errorMessage: AppError? = nil
+
+    private var detailContactTrimmed: String {
+        entry.contactName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    private var detailCollectionTrimmed: String {
+        entry.collectionName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    private var isSharedNote: Bool {
+        entry.sharedFromUserId != nil || entry.sharedFromNoteId != nil
+    }
+
+    private func removeStoredCustomCategoryInDetail(named name: String) {
+        let sanitized = CategoryStore.sanitizeCustomCategoryInput(name)
+        guard !sanitized.isEmpty else { return }
+        guard let stored = CategoryStore.customCategoryDisplayName(from: customCategoryName),
+              CategoryStore.normalizedKey(stored) == CategoryStore.normalizedKey(sanitized) else {
+            return
+        }
+        customCategoryName = ""
+        let newCats = CategoryStore.viewCategories(custom: customCategoryName)
+        if !newCats.contains(editedCategory) {
+            editedCategory = newCats.first ?? "Story"
+        }
+    }
 
     init(isShortListItem: Bool = false, title: String = "", entry: NoteEntry) {
         self.isShortListItem = isShortListItem
@@ -65,13 +97,23 @@ struct NoteDetailView: View {
                                     .padding(.horizontal)
                             }
 
-                            if let contactName = entry.contactName,
-                               !contactName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                ContactInitialsBadge(name: contactName, size: 34)
-                                    .padding(.leading, 28)
-                                    .padding(.top, 20)
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                                    .shadow(color: Color.black.opacity(0.12), radius: 2, x: 0, y: 1)
+                            if !detailContactTrimmed.isEmpty || !detailCollectionTrimmed.isEmpty {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    if !detailContactTrimmed.isEmpty {
+                                        if isSharedNote {
+                                            SharedByInitialsBadge(name: detailContactTrimmed, size: 34)
+                                        } else {
+                                            ContactInitialsBadge(name: detailContactTrimmed, size: 34)
+                                        }
+                                    }
+                                    if !detailCollectionTrimmed.isEmpty {
+                                        CollectionIconBadge(size: 34)
+                                    }
+                                }
+                                .padding(.leading, 28)
+                                .padding(.top, 20)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                                .shadow(color: Color.black.opacity(0.12), radius: 2, x: 0, y: 1)
                             }
 
                             if isEditing {
@@ -108,17 +150,36 @@ struct NoteDetailView: View {
                                 .padding(.bottom, 30)
                             }
                         }
-                    } else if let contactName = entry.contactName,
-                              !contactName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        HStack {
-                            ContactInitialsBadge(name: contactName, size: 34)
-                            Text(contactName)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundColor(.black)
-                                .lineLimit(1)
-                            Spacer()
+                    } else {
+                        if !detailContactTrimmed.isEmpty || !detailCollectionTrimmed.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                if !detailContactTrimmed.isEmpty {
+                                    HStack {
+                                        if isSharedNote {
+                                            SharedByInitialsBadge(name: detailContactTrimmed, size: 34)
+                                        } else {
+                                            ContactInitialsBadge(name: detailContactTrimmed, size: 34)
+                                        }
+                                        Text(detailContactTrimmed)
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundColor(.black)
+                                            .lineLimit(1)
+                                        Spacer()
+                                    }
+                                }
+                                if !detailCollectionTrimmed.isEmpty {
+                                    HStack {
+                                        CollectionIconBadge(size: 34)
+                                        Text(detailCollectionTrimmed)
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundColor(.black)
+                                            .lineLimit(1)
+                                        Spacer()
+                                    }
+                                }
+                            }
+                            .padding(.horizontal)
                         }
-                        .padding(.horizontal)
                     }
 
                     if isEditing {
@@ -155,10 +216,15 @@ struct NoteDetailView: View {
                             .padding(.horizontal)
                         }
                         .sheet(isPresented: $showCustomCategorySheet) {
-                            CustomCategoryEditorSheet(existingName: customCategoryName, reserved: CategoryStore.baseViewCategories) { name in
-                                customCategoryName = name
-                                editedCategory = name
-                            }
+                            CustomCategoryEditorSheet(
+                                recentNames: recentCustomCategoryNamesForPicker,
+                                reserved: CategoryStore.baseViewCategories,
+                                onSave: { name in
+                                    customCategoryName = name
+                                    editedCategory = name
+                                },
+                                onRemoveRecent: { removeStoredCustomCategoryInDetail(named: $0) }
+                            )
                         }
 
                         TextEditor(text: $editedTitle)
@@ -621,50 +687,19 @@ struct NoteDetailView: View {
     
     
     func shareNoteOnWhatsApp() {
-        guard let imageUrl = entry.photoURL else {
-            print("Error: No image URL found for this note.")
+        guard let entryId = entry.id else {
+            print("Error: Cannot share without entry id.")
             return
         }
 
-        // Encode parameters for deep link
-        guard let encodedTitle = editedTitle.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let encodedImageUrl = imageUrl.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) 
-              
-        else {
-            print("Error encoding parameters for deep link")
-            return
-        }
+        let pathEncoded = entryId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? entryId
+        let shareURL = "https://\(SharePayloadStore.shareWebHost)/shared/\(pathEncoded)"
 
-        
-       
-        // Encode entry ID for web link
-        let entryIDEncoded = (entry.id ?? "unknown").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "unknown"
-        let webLink = "https://conversationnotes-e34b2.web.app?id=\(entryIDEncoded)"
-       
-        // Universal Link (replace with your domain)
-               let universalLink = "https://conversationnotes-e34b2.web.app/add?title=\(encodedTitle)&imageUrl=\(encodedImageUrl)&id=\(entryIDEncoded)"
-               
-        let message = """
-        📌 *Note: \(editedTitle)*
+        // WhatsApp must receive the real URL to fetch the preview (image + title). The title appears
+        // once there via og:title; repeating it here duplicates what you see in the chat.
+        let message = shareURL
 
-        \(editedTitle)
-
-        🌐 View on web: \(webLink)
-        📷 Open in app: \(universalLink)
-        """
-
-        // Encode message for URL safety
-        guard let encodedMessage = message.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else {
-            print("Error encoding message")
-            return
-        }
-
-        if let whatsappURL = URL(string: "whatsapp://send?text=\(encodedMessage)"),
-           UIApplication.shared.canOpenURL(whatsappURL) {
-            UIApplication.shared.open(whatsappURL)
-        } else {
-            print("WhatsApp is not installed or URL scheme is blocked.")
-        }
+        SharePayloadStore.openWhatsApp(message: message)
     }
     
 }

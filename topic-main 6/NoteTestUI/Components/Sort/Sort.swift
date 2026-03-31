@@ -7,6 +7,37 @@
 
 import Foundation
 
+/// How notes are ordered in View tab carousels (category rows, collections).
+enum ViewNotesSortOption: String, CaseIterable {
+    case boosted
+    case chronological
+
+    var menuLabel: String {
+        switch self {
+        case .boosted: return "Boosted"
+        case .chronological: return "Chronological"
+        }
+    }
+
+    static let appStorageKey = "viewNotesSortOption"
+}
+
+func sortedNoteEntries(_ entries: [NoteEntry], mode: ViewNotesSortOption) -> [NoteEntry] {
+    switch mode {
+    case .chronological:
+        return entries.sorted { $0.createdAt.dateValue() > $1.createdAt.dateValue() }
+    case .boosted:
+        let scores = Dictionary(uniqueKeysWithValues: entries.map { entry in
+            (entry.id ?? UUID().uuidString, calculateScore(for: entry))
+        })
+        return entries.sorted {
+            let left = scores[$0.id ?? ""] ?? 0
+            let right = scores[$1.id ?? ""] ?? 0
+            return left > right
+        }
+    }
+}
+
 // Assuming BoostDuration is defined as:
 enum BoostDuration: String {
     case Week = "Week"
