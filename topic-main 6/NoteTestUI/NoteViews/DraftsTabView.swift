@@ -28,13 +28,16 @@ struct DraftsTabView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 10) {
                             ForEach(draftStore.drafts) { draft in
-                                Button {
-                                    openDraftRequestId = draft.id
-                                    selectedTab = .add
-                                } label: {
-                                    DraftStoryCard(draft: draft)
-                                }
-                                .buttonStyle(.plain)
+                                DraftStoryCard(
+                                    draft: draft,
+                                    onOpen: {
+                                        openDraftRequestId = draft.id
+                                        selectedTab = .add
+                                    },
+                                    onDelete: {
+                                        draftStore.remove(id: draft.id)
+                                    }
+                                )
                             }
                         }
                         .padding(.top, 4)
@@ -59,6 +62,8 @@ struct DraftsTabView: View {
 
 struct DraftStoryCard: View {
     let draft: NoteDraft
+    var onOpen: () -> Void
+    var onDelete: () -> Void
 
     private var previewTitle: String {
         let t = draft.textEntry.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -68,51 +73,73 @@ struct DraftStoryCard: View {
     }
 
     var body: some View {
-        VStack(spacing: 10) {
-            imageBlock
+        ZStack(alignment: .topTrailing) {
+            Button(action: onOpen) {
+                VStack(spacing: 10) {
+                    imageBlock
 
-            Text(previewTitle)
-                .font(Font.custom("Urbanist", size: 14).weight(.bold))
-                .lineLimit(2)
-                .foregroundColor(.black)
-                .padding(.horizontal)
-                .multilineTextAlignment(.leading)
-                .frame(width: 134, height: 40, alignment: .leading)
+                    Text(previewTitle)
+                        .font(Font.custom("Urbanist", size: 14).weight(.bold))
+                        .lineLimit(2)
+                        .foregroundColor(.black)
+                        .padding(.horizontal)
+                        .multilineTextAlignment(.leading)
+                        .frame(width: 134, height: 40, alignment: .leading)
 
-            HStack {
-                Text("Draft")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(.gray)
-                    .padding(.leading, 8)
-                Spacer()
+                    HStack {
+                        Text("Draft")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(.gray)
+                            .padding(.leading, 8)
+                        Spacer()
+                    }
+                    .padding(.bottom, 5)
+                    .frame(width: 134)
+                }
             }
-            .padding(.bottom, 5)
-            .frame(width: 134)
+            .buttonStyle(.plain)
+
+            Button(action: onDelete) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(.black.opacity(0.8))
+                    .background(
+                        Circle()
+                            .fill(Color.white.opacity(0.9))
+                    )
+                    .shadow(color: .black.opacity(0.25), radius: 1, x: 0, y: 1)
+                    .padding(6)
+            }
+            .buttonStyle(.plain)
         }
         .background(Color.white)
         .cornerRadius(15)
         .shadow(color: Color(red: 0, green: 0, blue: 0, opacity: 0.15), radius: 4, x: 2, y: 2)
-        .frame(width: 134, height: 130)
+        .frame(width: 134, height: StoryCard.carouselLayoutHeight)
         .contentShape(Rectangle())
     }
 
-    private var draftContactTrimmed: String {
-        draft.contactName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    private var draftContactNames: [String] {
+        NoteDraft.normalizedContactNames(draft.contactNames)
     }
 
-    private var draftCollectionTrimmed: String {
-        draft.collectionName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    private var draftCollectionTitles: [String] {
+        NoteDraft.normalizedCollectionTitles(draft.collectionNames)
     }
 
     @ViewBuilder
     private var draftMetaBadges: some View {
-        if !draftContactTrimmed.isEmpty || !draftCollectionTrimmed.isEmpty {
+        if !draftContactNames.isEmpty || !draftCollectionTitles.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
-                if !draftContactTrimmed.isEmpty {
-                    ContactInitialsBadge(name: draftContactTrimmed, size: 26)
+                if !draftContactNames.isEmpty {
+                    HStack(spacing: -6) {
+                        ForEach(Array(draftContactNames.prefix(3)), id: \.self) { name in
+                            ContactInitialsBadge(name: name, size: 26)
+                        }
+                    }
                 }
-                if !draftCollectionTrimmed.isEmpty {
-                    CollectionIconBadge(size: 26)
+                if !draftCollectionTitles.isEmpty {
+                    CollectionIconBadge(size: 26, variant: draftCollectionTitles.count > 1 ? .multipleCards : .singleCard)
                 }
             }
             .padding(6)
@@ -122,7 +149,7 @@ struct DraftStoryCard: View {
 
     @ViewBuilder
     private var imageBlock: some View {
-        if let b64 = draft.photoDataBase64, let data = Data(base64Encoded: b64), let ui = UIImage(data: data) {
+        if let b64 = draft.localPhotoDataBase64List.first, let data = Data(base64Encoded: b64), let ui = UIImage(data: data) {
             ZStack(alignment: .topLeading) {
                 Image(uiImage: ui)
                     .resizable()
@@ -132,7 +159,7 @@ struct DraftStoryCard: View {
                     .cornerRadius(15)
                 draftMetaBadges
             }
-        } else if let urlString = draft.selectedImageUrl, let url = URL(string: urlString) {
+        } else if let urlString = draft.remoteImageUrls.first, let url = URL(string: urlString) {
             ZStack(alignment: .topLeading) {
                 LocalCachedImage(url: url) { image in
                     image.resizable()

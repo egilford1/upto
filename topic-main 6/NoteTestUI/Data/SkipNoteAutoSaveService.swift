@@ -34,15 +34,15 @@ struct PendingSkipNoteJob: Codable, Equatable {
     var links: [NoteLink]
     var selectedButton: String
     var interestingForScore: Int
-    var contactName: String?
-    var collectionName: String?
+    var contactNames: [String]
+    var collectionNames: [String]
     var location: SkipNoteLocationSnapshot?
 
     enum CodingKeys: String, CodingKey {
         case id, userId, textEntry, richTextDataBase64, links, selectedButton
         case interestingForScore
         case selectedTimeFrameIndex
-        case contactName, collectionName, location
+        case contactName, contactNames, collectionName, collectionNames, location
     }
 
     init(
@@ -53,8 +53,8 @@ struct PendingSkipNoteJob: Codable, Equatable {
         links: [NoteLink],
         selectedButton: String,
         interestingForScore: Int,
-        contactName: String?,
-        collectionName: String?,
+        contactNames: [String],
+        collectionNames: [String],
         location: SkipNoteLocationSnapshot?
     ) {
         self.id = id
@@ -64,8 +64,8 @@ struct PendingSkipNoteJob: Codable, Equatable {
         self.links = links
         self.selectedButton = selectedButton
         self.interestingForScore = min(max(interestingForScore, 1), InterestingForStorage.ratingCount)
-        self.contactName = contactName
-        self.collectionName = collectionName
+        self.contactNames = NoteDraft.normalizedContactNames(contactNames)
+        self.collectionNames = NoteDraft.normalizedCollectionTitles(collectionNames)
         self.location = location
     }
 
@@ -80,12 +80,26 @@ struct PendingSkipNoteJob: Codable, Equatable {
         if let s = try c.decodeIfPresent(Int.self, forKey: .interestingForScore) {
             interestingForScore = InterestingForStorage.normalizedStoredScore(s)
         } else if let leg = try c.decodeIfPresent(Int.self, forKey: .selectedTimeFrameIndex) {
-            interestingForScore = [1, 3, 5][min(max(leg, 0), 2)]
+            interestingForScore = [1, 4, 7][min(max(leg, 0), 2)]
         } else {
-            interestingForScore = 3
+            interestingForScore = 4
         }
-        contactName = try c.decodeIfPresent(String.self, forKey: .contactName)
-        collectionName = try c.decodeIfPresent(String.self, forKey: .collectionName)
+        if let arr = try c.decodeIfPresent([String].self, forKey: .contactNames) {
+            contactNames = NoteDraft.normalizedContactNames(arr)
+        } else if let single = try c.decodeIfPresent(String.self, forKey: .contactName) {
+            let t = single.trimmingCharacters(in: .whitespacesAndNewlines)
+            contactNames = t.isEmpty ? [] : [t]
+        } else {
+            contactNames = []
+        }
+        if let arr = try c.decodeIfPresent([String].self, forKey: .collectionNames) {
+            collectionNames = NoteDraft.normalizedCollectionTitles(arr)
+        } else if let single = try c.decodeIfPresent(String.self, forKey: .collectionName) {
+            let t = single.trimmingCharacters(in: .whitespacesAndNewlines)
+            collectionNames = t.isEmpty ? [] : [t]
+        } else {
+            collectionNames = []
+        }
         location = try c.decodeIfPresent(SkipNoteLocationSnapshot.self, forKey: .location)
     }
 
@@ -98,8 +112,14 @@ struct PendingSkipNoteJob: Codable, Equatable {
         try c.encode(links, forKey: .links)
         try c.encode(selectedButton, forKey: .selectedButton)
         try c.encode(interestingForScore, forKey: .interestingForScore)
-        try c.encodeIfPresent(contactName, forKey: .contactName)
-        try c.encodeIfPresent(collectionName, forKey: .collectionName)
+        try c.encode(contactNames, forKey: .contactNames)
+        if let first = contactNames.first {
+            try c.encode(first, forKey: .contactName)
+        }
+        try c.encode(collectionNames, forKey: .collectionNames)
+        if let first = collectionNames.first {
+            try c.encode(first, forKey: .collectionName)
+        }
         try c.encodeIfPresent(location, forKey: .location)
     }
 }
@@ -165,14 +185,21 @@ final class SkipNoteAutoSaveService {
                 break
             }
 
-            let ok = await perform(job: job)
-            if ok {
+            let result = await perform(job: job)
+            if result.ok {
                 q.removeFirst()
                 Self.writeQueue(q)
+                var info: [String: Any] = ["jobId": job.id.uuidString]
+                if let docId = result.documentId {
+                    info["documentId"] = docId
+                }
+                if let url = result.photoURLs.first {
+                    info["photoURL"] = url
+                }
                 NotificationCenter.default.post(
                     name: .skipNoteAutoSaveDidSucceed,
                     object: nil,
-                    userInfo: ["jobId": job.id.uuidString]
+                    userInfo: info
                 )
             } else {
                 NotificationCenter.default.post(
@@ -185,7 +212,13 @@ final class SkipNoteAutoSaveService {
         }
     }
 
-    private func perform(job: PendingSkipNoteJob) async -> Bool {
+    private struct SkipSaveResult {
+        var ok: Bool
+        var documentId: String?
+        var photoURLs: [String]
+    }
+
+    private func perform(job: PendingSkipNoteJob) async -> SkipSaveResult {
         let queries = Self.searchQueries(forNoteText: job.textEntry)
         let engine = ImageSearchViewModel()
         var candidateURLs: [String] = []
@@ -276,7 +309,7 @@ final class SkipNoteAutoSaveService {
         }
     }
 
-    private func saveToFirestore(job: PendingSkipNoteJob, photoURL: String?) async -> Bool {
+    private func saveToFirestore(job: PendingSkipNoteJob, photoURL: String?) async -> SkipSaveResult {
         let timeFrame = InterestingForStorage.timeFrame(for: job.interestingForScore)
 
         let cleanedText = job.textEntry.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -292,6 +325,7 @@ final class SkipNoteAutoSaveService {
 
         if let photoURL, !photoURL.isEmpty {
             data["photoURL"] = photoURL
+            data["photoURLs"] = [photoURL]
         }
         if !job.links.isEmpty {
             data["links"] = job.links.map { ["id": $0.id, "url": $0.url, "title": $0.title] }
@@ -300,11 +334,15 @@ final class SkipNoteAutoSaveService {
         if let b64 = job.richTextDataBase64, !b64.isEmpty {
             data["field1RichText"] = b64
         }
-        if let contact = job.contactName?.trimmingCharacters(in: .whitespacesAndNewlines), !contact.isEmpty {
-            data["contactName"] = contact
+        let contactList = NoteDraft.normalizedContactNames(job.contactNames)
+        if !contactList.isEmpty {
+            data["contactNames"] = contactList
+            data["contactName"] = contactList[0]
         }
-        if let coll = job.collectionName?.trimmingCharacters(in: .whitespacesAndNewlines), !coll.isEmpty {
-            data["collectionName"] = coll
+        let collList = NoteDraft.normalizedCollectionTitles(job.collectionNames)
+        if !collList.isEmpty {
+            data["collectionNames"] = collList
+            data["collectionName"] = collList[0]
         }
         if let loc = job.location {
             data["location"] = GeoPoint(latitude: loc.latitude, longitude: loc.longitude)
@@ -312,24 +350,35 @@ final class SkipNoteAutoSaveService {
             data["locationRecordedAt"] = Timestamp(date: Date(timeIntervalSince1970: loc.recordedAt))
         }
 
+        let persistedPhotoURLs: [String] = {
+            if let photoURL, !photoURL.isEmpty { return [photoURL] }
+            return []
+        }()
+
         return await withCheckedContinuation { cont in
             let noteRef = Firestore.firestore().collection("yourCollection").document()
             noteRef.setData(data) { error in
                 let ok = error == nil
-                if ok,
-                   let coll = job.collectionName?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !coll.isEmpty {
-                    NotificationCenter.default.post(
-                        name: .uptoNoteWriteShouldSyncSavedCollection,
-                        object: nil,
-                        userInfo: [
-                            "userId": job.userId,
-                            "collectionName": coll,
-                            "noteId": noteRef.documentID
-                        ]
-                    )
+                if ok {
+                    for coll in NoteDraft.normalizedCollectionTitles(job.collectionNames) {
+                        NotificationCenter.default.post(
+                            name: .uptoNoteWriteShouldSyncSavedCollection,
+                            object: nil,
+                            userInfo: [
+                                "userId": job.userId,
+                                "collectionName": coll,
+                                "noteId": noteRef.documentID
+                            ]
+                        )
+                    }
                 }
-                cont.resume(returning: ok)
+                cont.resume(
+                    returning: SkipSaveResult(
+                        ok: ok,
+                        documentId: ok ? noteRef.documentID : nil,
+                        photoURLs: persistedPhotoURLs
+                    )
+                )
             }
         }
     }

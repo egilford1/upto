@@ -14,16 +14,15 @@ import FirebaseCore
 import GoogleSignIn
 import FirebaseAuth
 import FirebaseFirestore
-import FirebaseFunctions
 import FirebaseStorage
 
 struct Profile: View {
+    private static let actionButtonWidth: CGFloat = 300
+    
     @Environment(\.presentationMode) var presentationMode
     @AppStorage("signIn") var isSignIn: Bool = false
     @AppStorage(ProfilePhotoStorageKey.url) private var profilePhotoURL: String = ""
     
-    @State private var isTriggeringClustering = false
-    @State private var triggerResultText: String?
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var isUploadingProfilePhoto = false
     
@@ -76,54 +75,33 @@ struct Profile: View {
                 }
                 .padding(.bottom, 30) // Adjust the padding as needed
                 
-                Text("The notes app for better conversation.")
+                Text("Logbook for your interesting moments.")
                     .font(.title3)
                     .fontWeight(.light)
                     .multilineTextAlignment(.center)
             }
             .padding(.bottom, 50) // Adjust the padding as needed
             
-            // Your profile view content
-            Button("Sign Me Out", action: signOut)
+            VStack(spacing: 14) {
+                Button(action: signOut) {
+                    Text("Sign Me Out")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                }
                 .foregroundColor(.white)
-                .padding()
                 .background(Color.black)
                 .cornerRadius(30)
-//                .frame(height: 100)
-                .padding(.horizontal, 0)
-            
-        // Delete Account Button
-            Button("Delete Account", action: deleteAccount)
-                .foregroundColor(.white)
-                .padding()
-                .background(Color.black) // Use a color that indicates a destructive action
-                .cornerRadius(30)
-                .frame(height: 50)
-                .padding(.horizontal, 24)
-            
-            #if DEBUG
-            VStack(spacing: 10) {
-                Button(isTriggeringClustering ? "Running clustering…" : "Run clustering now (dev)") {
-                    triggerClustering()
-                }
-                .disabled(isTriggeringClustering)
-                .foregroundColor(.white)
-                .padding()
-                .background(Color.black.opacity(isTriggeringClustering ? 0.4 : 1))
-                .cornerRadius(30)
-                .frame(height: 50)
-                .padding(.horizontal, 24)
                 
-                if let triggerResultText {
-                    Text(triggerResultText)
-                        .font(.system(size: 12))
-                        .foregroundColor(.gray)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
+                Button(action: deleteAccount) {
+                    Text("Delete Account")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
                 }
+                .foregroundColor(.white)
+                .background(Color.black)
+                .cornerRadius(30)
             }
-            .padding(.top, 16)
-            #endif
+            .frame(width: Self.actionButtonWidth)
             
             Spacer()
         }
@@ -246,45 +224,5 @@ extension Profile {
             }
         }
         return scaled.jpegData(compressionQuality: 0.85)
-    }
-    
-    func triggerClustering() {
-        guard Auth.auth().currentUser != nil else {
-            triggerResultText = "Not signed in."
-            return
-        }
-        
-        isTriggeringClustering = true
-        triggerResultText = nil
-        
-        // Uses the in-Firebase local clustering function (no Cloud Run required).
-        // This callable is deployed in europe-west3 (to match Firestore eur3).
-        let callable = Functions.functions(region: "europe-west3").httpsCallable("runClusteringNow")
-        callable.call(["label": true, "location": true, "dedup": true]) { result, error in
-            DispatchQueue.main.async {
-                isTriggeringClustering = false
-                if let error = error {
-                    triggerResultText = error.localizedDescription
-                    return
-                }
-                
-                if let data = result?.data as? [String: Any] {
-                    let eligible = data["eligible"] as? Int
-                    let clusters = data["clusters"] as? Int
-                    let version = data["version"] as? Int
-                    let message = data["message"] as? String
-                    
-                    var parts: [String] = []
-                    if let message, !message.isEmpty { parts.append(message) }
-                    if let eligible { parts.append("Eligible: \(eligible)") }
-                    if let clusters { parts.append("Clusters: \(clusters)") }
-                    if let version { parts.append("Version: \(version)") }
-                    parts.append("Refresh View tab in ~10–30s.")
-                    triggerResultText = parts.joined(separator: "\n")
-                } else {
-                    triggerResultText = "Triggered. Refresh View tab in ~10–30s."
-                }
-            }
-        }
     }
 }

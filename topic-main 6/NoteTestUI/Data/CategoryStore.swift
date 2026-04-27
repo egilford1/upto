@@ -3,8 +3,48 @@ import Foundation
 enum CategoryStore {
     static let customCategoryDefaultsKey = "customCategoryName"
     
-    static let baseAddCategories: [String] = ["Story", "To Do", "Idea", "Media", "Games", "Admin"]
-    static let baseViewCategories: [String] = ["Story", "To Do", "Idea", "Media", "Games", "Admin", "Other"]
+    static let baseAddCategories: [String] = ["Story", "Plan", "Idea", "News", "Admin"]
+    /// View-tab section titles (stored tags on notes remain `baseAddCategories` / custom, except aliases below).
+    static let baseViewCategories: [String] = ["Stories", "Plans", "Ideas", "News", "Admin", "Other"]
+
+    /// Blocked names when creating a custom category (canonical add tags + view section titles).
+    static var customCategoryReservedNames: [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for name in baseAddCategories + baseViewCategories {
+            let k = normalizedKey(name)
+            if seen.insert(k).inserted {
+                out.append(name)
+            }
+        }
+        return out
+    }
+
+    /// Maps Firestore `selectedButton` to the View-tab carousel section.
+    static func viewSectionKey(forStoredCategory stored: String, customCategoryStored: String) -> String {
+        let key = normalizedKey(stored)
+        switch key {
+        case "story", "stories":
+            return "Stories"
+        case "plan", "to do":
+            return "Plans"
+        case "idea", "ideas":
+            return "Ideas"
+        case "media", "news":
+            return "News"
+        case "admin":
+            return "Admin"
+        case "other":
+            return "Other"
+        default:
+            break
+        }
+        if let custom = customCategoryDisplayName(from: customCategoryStored),
+           normalizedKey(custom) == key {
+            return custom
+        }
+        return "Other"
+    }
     
     static func sanitizeCustomCategoryInput(_ raw: String) -> String {
         let allowedScalars = raw.unicodeScalars.filter { scalar in

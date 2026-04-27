@@ -477,6 +477,7 @@ class FirestoreManager: ObservableObject {
                     folders.sort { $0.createdAt.dateValue() > $1.createdAt.dateValue() }
                     self.allFolders = folders
                     self.hydrateSavedCollectionEntries()
+                    self.reconcileSavedCollectionNamesOnNoteDocuments()
                     completion?()
                 }
             }
@@ -497,6 +498,184 @@ class FirestoreManager: ObservableObject {
             next[index] = folder
         }
         allFolders = next
+    }
+
+    // MARK: - Saved collections ↔ note documents (`collectionNames` + legacy `collectionName`)
+
+    /// Writes merged membership from the current in-memory note (never drops other collection titles).
+    private func persistSavedCollectionTitlesOnNoteDocuments(
+        noteIds: [String],
+        titlesForId: (String) -> [String],
+        completion: (() -> Void)? = nil
+    ) {
+        let unique = Array(Set(noteIds.filter { !$0.isEmpty }))
+        guard !unique.isEmpty else {
+            DispatchQueue.main.async { completion?() }
+            return
+        }
+        let titlesById = Dictionary(uniqueKeysWithValues: unique.map { ($0, titlesForId($0)) })
+        persistSavedCollectionTitlesChunk(
+            uniqueIds: unique,
+            titlesById: titlesById,
+            startIndex: 0,
+            completion: completion
+        )
+    }
+
+    private func persistSavedCollectionTitlesChunk(
+        uniqueIds: [String],
+        titlesById: [String: [String]],
+        startIndex: Int,
+        completion: (() -> Void)?
+    ) {
+        let coll = db.collection("yourCollection")
+        let chunk = 450
+        let end = min(startIndex + chunk, uniqueIds.count)
+        let slice = Array(uniqueIds[startIndex..<end])
+        let batch = db.batch()
+        for id in slice {
+            let ref = coll.document(id)
+            let titles = titlesById[id] ?? []
+            if titles.isEmpty {
+                batch.updateData([
+                    "collectionNames": FieldValue.delete(),
+                    "collectionName": FieldValue.delete(),
+                ], forDocument: ref)
+            } else {
+                var payload: [String: Any] = ["collectionNames": titles]
+                payload["collectionName"] = titles[0]
+                batch.setData(payload, forDocument: ref, merge: true)
+            }
+        }
+        batch.commit { _ in
+            if end < uniqueIds.count {
+                self.persistSavedCollectionTitlesChunk(
+                    uniqueIds: uniqueIds,
+                    titlesById: titlesById,
+                    startIndex: end,
+                    completion: completion
+                )
+            } else {
+                DispatchQueue.main.async { completion?() }
+            }
+        }
+    }
+
+    private func addSavedCollectionTagToNoteDocuments(collectionName: String, noteIds: [String], completion: (() -> Void)? = nil) {
+        let trimmed = collectionName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            DispatchQueue.main.async { completion?() }
+            return
+        }
+        let unique = Array(Set(noteIds.filter { !$0.isEmpty }))
+        guard !unique.isEmpty else {
+            DispatchQueue.main.async { completion?() }
+            return
+        }
+        addSavedCollectionTagChunk(trimmedCollection: trimmed, uniqueIds: unique, startIndex: 0, completion: completion)
+    }
+
+    private func addSavedCollectionTagChunk(
+        trimmedCollection: String,
+        uniqueIds: [String],
+        startIndex: Int,
+        completion: (() -> Void)?
+    ) {
+        let coll = db.collection("yourCollection")
+        let chunk = 450
+        let end = min(startIndex + chunk, uniqueIds.count)
+        let slice = Array(uniqueIds[startIndex..<end])
+        let batch = db.batch()
+        for id in slice {
+            let ref = coll.document(id)
+            if let before = self.getEntry(id: id) {
+                var titles = before.resolvedSavedCollectionTitles()
+                if !titles.contains(where: { NoteEntry.normalizedSavedCollectionKey($0) == NoteEntry.normalizedSavedCollectionKey(trimmedCollection) }) {
+                    titles.append(trimmedCollection)
+                }
+                var payload: [String: Any] = ["collectionNames": titles]
+                payload["collectionName"] = titles[0]
+                batch.setData(payload, forDocument: ref, merge: true)
+            } else {
+                batch.updateData(["collectionNames": FieldValue.arrayUnion([trimmedCollection])], forDocument: ref)
+            }
+        }
+        batch.commit { _ in
+            if end < uniqueIds.count {
+                self.addSavedCollectionTagChunk(
+                    trimmedCollection: trimmedCollection,
+                    uniqueIds: uniqueIds,
+                    startIndex: end,
+                    completion: completion
+                )
+            } else {
+                DispatchQueue.main.async { completion?() }
+            }
+        }
+    }
+
+    private func removeSavedCollectionTagFromNoteDocuments(collectionName: String, noteIds: [String], completion: (() -> Void)? = nil) {
+        let trimmed = collectionName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            DispatchQueue.main.async { completion?() }
+            return
+        }
+        let unique = Array(Set(noteIds.filter { !$0.isEmpty }))
+        guard !unique.isEmpty else {
+            DispatchQueue.main.async { completion?() }
+            return
+        }
+
+        persistSavedCollectionTitlesOnNoteDocuments(noteIds: unique, titlesForId: { id in
+            guard let before = self.getEntry(id: id) else { return [] }
+            return before.resolvedSavedCollectionTitles().filter {
+                NoteEntry.normalizedSavedCollectionKey($0) != NoteEntry.normalizedSavedCollectionKey(trimmed)
+            }
+        }, completion: completion)
+    }
+
+    private func renameSavedCollectionTagOnNoteDocuments(from oldName: String, to newName: String, noteIds: [String], completion: (() -> Void)? = nil) {
+        let o = oldName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let n = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !o.isEmpty, !n.isEmpty else {
+            DispatchQueue.main.async { completion?() }
+            return
+        }
+        let unique = Array(Set(noteIds.filter { !$0.isEmpty }))
+        guard !unique.isEmpty else {
+            DispatchQueue.main.async { completion?() }
+            return
+        }
+
+        persistSavedCollectionTitlesOnNoteDocuments(noteIds: unique, titlesForId: { id in
+            guard let before = self.getEntry(id: id) else { return [n] }
+            var t = before.resolvedSavedCollectionTitles().filter {
+                NoteEntry.normalizedSavedCollectionKey($0) != NoteEntry.normalizedSavedCollectionKey(o)
+            }
+            if !t.contains(where: { NoteEntry.normalizedSavedCollectionKey($0) == NoteEntry.normalizedSavedCollectionKey(n) }) {
+                t.append(n)
+            }
+            return t
+        }, completion: completion)
+    }
+
+    /// Older data only had `Collections/.../noteIds` or a lone `collectionName` string.
+    private func reconcileSavedCollectionNamesOnNoteDocuments() {
+        for folder in allFolders {
+            let title = folder.id?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !title.isEmpty else { continue }
+            let ids = folder.noteIds ?? folder.entries?.compactMap(\.id) ?? []
+            let key = NoteEntry.normalizedSavedCollectionKey(title)
+            let needsTag = ids.filter { id in
+                guard let e = getEntry(id: id) else { return false }
+                return !e.resolvedSavedCollectionTitles().contains {
+                    NoteEntry.normalizedSavedCollectionKey($0) == key
+                }
+            }
+            if !needsTag.isEmpty {
+                addSavedCollectionTagToNoteDocuments(collectionName: title, noteIds: needsTag, completion: nil)
+            }
+        }
     }
 
     /// Notes for a saved collection, ordered by `noteIds` when present, then sorted per View-tab preference.
@@ -547,8 +726,12 @@ class FirestoreManager: ObservableObject {
             userSavedCollectionNameQuery(userId).document(newName).setData(data, merge: true) { err in
                 if err == nil {
                     self.legacyShortListNameQuery(self.userId).document(newName).delete()
+                    self.renameSavedCollectionTagOnNoteDocuments(from: name, to: newName, noteIds: ids) {
+                        self.fetchUserSavedCollections(for: self.userId)
+                    }
+                } else {
+                    self.fetchUserSavedCollections(for: self.userId)
                 }
-                self.fetchUserSavedCollections(for: self.userId)
             }
             return nil
         } else {
@@ -563,8 +746,12 @@ class FirestoreManager: ObservableObject {
             userSavedCollectionNameQuery(userId).document(name).setData(data, merge: true) { err in
                 if err == nil {
                     self.legacyShortListNameQuery(userId).document(name).delete()
+                    self.addSavedCollectionTagToNoteDocuments(collectionName: name, noteIds: ids) {
+                        self.fetchUserSavedCollections(for: userId)
+                    }
+                } else {
+                    self.fetchUserSavedCollections(for: userId)
                 }
-                self.fetchUserSavedCollections(for: userId)
             }
             return ""
         } else {
@@ -585,9 +772,15 @@ class FirestoreManager: ObservableObject {
                 ref.updateData(["noteIds": FieldValue.arrayUnion([noteId])]) { err in
                     if err == nil {
                         self.legacyShortListNameQuery(userId).document(trimmed).delete()
-                    }
-                    DispatchQueue.main.async {
-                        self.fetchUserSavedCollections(for: userId)
+                        self.addSavedCollectionTagToNoteDocuments(collectionName: trimmed, noteIds: [noteId]) {
+                            DispatchQueue.main.async {
+                                self.fetchUserSavedCollections(for: userId)
+                            }
+                        }
+                    } else {
+                        DispatchQueue.main.async {
+                            self.fetchUserSavedCollections(for: userId)
+                        }
                     }
                 }
             } else {
@@ -598,9 +791,15 @@ class FirestoreManager: ObservableObject {
                 ref.setData(data, merge: true) { err in
                     if err == nil {
                         self.legacyShortListNameQuery(userId).document(trimmed).delete()
-                    }
-                    DispatchQueue.main.async {
-                        self.fetchUserSavedCollections(for: userId)
+                        self.addSavedCollectionTagToNoteDocuments(collectionName: trimmed, noteIds: [noteId]) {
+                            DispatchQueue.main.async {
+                                self.fetchUserSavedCollections(for: userId)
+                            }
+                        }
+                    } else {
+                        DispatchQueue.main.async {
+                            self.fetchUserSavedCollections(for: userId)
+                        }
                     }
                 }
             }
@@ -638,8 +837,12 @@ class FirestoreManager: ObservableObject {
                 ref.updateData(["noteIds": FieldValue.arrayUnion(unique)]) { err in
                     if err == nil {
                         self.legacyShortListNameQuery(userId).document(trimmed).delete()
+                        self.addSavedCollectionTagToNoteDocuments(collectionName: trimmed, noteIds: unique) {
+                            DispatchQueue.main.async(execute: finish)
+                        }
+                    } else {
+                        DispatchQueue.main.async(execute: finish)
                     }
-                    DispatchQueue.main.async(execute: finish)
                 }
             } else {
                 let data: [String: Any] = [
@@ -649,8 +852,12 @@ class FirestoreManager: ObservableObject {
                 ref.setData(data, merge: true) { err in
                     if err == nil {
                         self.legacyShortListNameQuery(userId).document(trimmed).delete()
+                        self.addSavedCollectionTagToNoteDocuments(collectionName: trimmed, noteIds: unique) {
+                            DispatchQueue.main.async(execute: finish)
+                        }
+                    } else {
+                        DispatchQueue.main.async(execute: finish)
                     }
-                    DispatchQueue.main.async(execute: finish)
                 }
             }
         }
@@ -673,6 +880,109 @@ class FirestoreManager: ObservableObject {
         }
         UserDefaults.standard.set(list, forKey: key)
     }
+
+    /// Removes one name from the Add-tab recent collections list (`recentCollections.{uid}`).
+    func removeRecentCollectionPickerName(_ name: String) {
+        guard let uid = Auth.auth().currentUser?.uid else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let key = "recentCollections.\(uid)"
+        var list = UserDefaults.standard.stringArray(forKey: key) ?? []
+        let normalized = trimmed.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        list.removeAll { existing in
+            existing.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current) == normalized
+        }
+        UserDefaults.standard.set(list, forKey: key)
+    }
+
+    /// Deletes a user-saved collection document and strips that tag from member notes (notes are kept).
+    func deleteUserSavedCollectionNamed(_ title: String) {
+        let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        removeRecentCollectionPickerName(t)
+        updateIdsFromShortList(name: t, ids: [], note: nil, isAdd: false)
+    }
+
+    /// Deletes a note document and removes its id from any `Collections/{uid}/Name/*` membership.
+    func deleteNoteEntry(_ entry: NoteEntry) {
+        guard let id = entry.id, !id.isEmpty else { return }
+        let foldersSnapshot = allFolders
+        let entrySnapshot = entry
+
+        // Optimistic: assign a new `entries` array so `@Published` fires immediately (in-place `removeAll` may not).
+        // Carousels reflow as soon as the delete animation finishes, not when the snapshot listener catches up.
+        let applyOptimistic: () -> Void = { [weak self] in
+            guard let self else { return }
+            let before = self.entries
+            let filtered = before.filter { $0.id != id }
+            guard filtered.count < before.count else { return }
+            self.entries = filtered
+        }
+        if Thread.isMainThread {
+            applyOptimistic()
+        } else {
+            DispatchQueue.main.async(execute: applyOptimistic)
+        }
+
+        db.collection("yourCollection").document(id).delete { [weak self] err in
+            guard let self else { return }
+            if err != nil {
+                print("deleteNoteEntry: \(err!.localizedDescription)")
+                DispatchQueue.main.async {
+                    if !self.entries.contains(where: { $0.id == id }) {
+                        var next = self.entries
+                        next.append(entrySnapshot)
+                        next.sort { $0.createdAt.dateValue() > $1.createdAt.dateValue() }
+                        self.entries = next
+                    }
+                }
+                return
+            }
+            DispatchQueue.main.async {
+                self.shortlist.removeAll { $0.id == id }
+            }
+            self.pruneNoteIdFromSavedCollectionDocuments(noteId: id, foldersSnapshot: foldersSnapshot) {
+                DispatchQueue.main.async {
+                    self.fetchUserSavedCollections(for: self.userId)
+                }
+            }
+        }
+    }
+
+    private func pruneNoteIdFromSavedCollectionDocuments(noteId: String, foldersSnapshot: [ShortListItem], completion: @escaping () -> Void) {
+        let affected = foldersSnapshot.filter { folder in
+            let ids = folder.noteIds ?? folder.entries?.compactMap(\.id) ?? []
+            return ids.contains(noteId)
+        }
+        guard !affected.isEmpty else {
+            completion()
+            return
+        }
+        let group = DispatchGroup()
+        for folder in affected {
+            let name = folder.id?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !name.isEmpty else { continue }
+            let prev = folder.noteIds ?? folder.entries?.compactMap(\.id) ?? []
+            let newIds = prev.filter { $0 != noteId }
+            group.enter()
+            if newIds.isEmpty {
+                removeUserCollectionDocument(name: name, userId: userId)
+                removeRecentCollectionPickerName(name)
+                DispatchQueue.main.async {
+                    self.allFolders.removeAll { $0.id == name }
+                }
+                group.leave()
+            } else {
+                userSavedCollectionNameQuery(userId).document(name).updateData(["noteIds": newIds]) { err in
+                    if err == nil {
+                        self.legacyShortListNameQuery(self.userId).document(name).delete()
+                    }
+                    group.leave()
+                }
+            }
+        }
+        group.notify(queue: .main, execute: completion)
+    }
     
     func removeUserCollectionDocument(name: String, userId: String) {
         userSavedCollectionNameQuery(userId).document(name).delete()
@@ -684,28 +994,53 @@ class FirestoreManager: ObservableObject {
         guard let folder = allFolders.first(where: { $0.id == collectionName }) else {
             return "Collection not found"
         }
-        var existingIds = Set(folder.noteIds ?? folder.entries?.compactMap(\.id) ?? [])
+        let beforeIds = Set(folder.noteIds ?? folder.entries?.compactMap(\.id) ?? [])
+        var existingIds = beforeIds
         for entry in entriesToAdd {
             if let id = entry.id { existingIds.insert(id) }
         }
         let merged = Array(existingIds)
+        let newlyTagged = merged.filter { !beforeIds.contains($0) }
         let data: [String: Any] = ["noteIds": merged]
         userSavedCollectionNameQuery(userId).document(collectionName).updateData(data) { err in
             if err == nil {
                 self.legacyShortListNameQuery(self.userId).document(collectionName).delete()
+                if newlyTagged.isEmpty {
+                    self.fetchUserSavedCollections(for: self.userId)
+                } else {
+                    self.addSavedCollectionTagToNoteDocuments(collectionName: collectionName, noteIds: newlyTagged) {
+                        self.fetchUserSavedCollections(for: self.userId)
+                    }
+                }
+            } else {
+                self.fetchUserSavedCollections(for: self.userId)
             }
-            self.fetchUserSavedCollections(for: self.userId)
         }
         return ""
     }
     
     func updateIdsFromShortList(name:String,ids:[String],note:NoteEntry?,isAdd:Bool = false) {
         if ids.isEmpty {
+            let droppedIds = allFolders.first(where: { $0.id == name })?.noteIds
+                ?? allFolders.first(where: { $0.id == name })?.entries?.compactMap(\.id)
+                ?? []
             removeUserCollectionDocument(name: name, userId: userId)
             if let index = allFolders.firstIndex(where: {$0.id == name}) {
                 allFolders.remove(at: index)
             }
+            removeSavedCollectionTagFromNoteDocuments(collectionName: name, noteIds: droppedIds) {
+                self.fetchUserSavedCollections(for: self.userId)
+            }
         } else {
+            let previous = Set(
+                allFolders.first(where: { $0.id == name })?.noteIds
+                    ?? allFolders.first(where: { $0.id == name })?.entries?.compactMap(\.id)
+                    ?? []
+            )
+            let newSet = Set(ids)
+            let removed = Array(previous.subtracting(newSet))
+            let added = Array(newSet.subtracting(previous))
+
             if let index = allFolders.firstIndex(where: {$0.id == name}),
                let note = note {
                 if isAdd {
@@ -724,6 +1059,22 @@ class FirestoreManager: ObservableObject {
             userSavedCollectionNameQuery(userId).document(name).updateData(data) { err in
                 if err == nil {
                     self.legacyShortListNameQuery(self.userId).document(name).delete()
+                    let finish = { self.fetchUserSavedCollections(for: self.userId) }
+                    if !removed.isEmpty {
+                        self.removeSavedCollectionTagFromNoteDocuments(collectionName: name, noteIds: removed) {
+                            if !added.isEmpty {
+                                self.addSavedCollectionTagToNoteDocuments(collectionName: name, noteIds: added, completion: finish)
+                            } else {
+                                finish()
+                            }
+                        }
+                    } else if !added.isEmpty {
+                        self.addSavedCollectionTagToNoteDocuments(collectionName: name, noteIds: added, completion: finish)
+                    } else {
+                        finish()
+                    }
+                } else {
+                    self.fetchUserSavedCollections(for: self.userId)
                 }
             }
         }
@@ -979,12 +1330,17 @@ class FirestoreManager: ObservableObject {
         let trimmedContact = contactName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedContact.isEmpty {
             data["contactName"] = trimmedContact
+            data["contactNames"] = [trimmedContact]
         }
         let trimmedCollection = collectionName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !trimmedCollection.isEmpty {
             data["collectionName"] = trimmedCollection
+            data["collectionNames"] = [trimmedCollection]
         }
-        if let photo = payload.photoURL { data["photoURL"] = photo }
+        if let photo = payload.photoURL {
+            data["photoURL"] = photo
+            data["photoURLs"] = [photo]
+        }
         if let richText = payload.field1RichText { data["field1RichText"] = richText }
         if let linkURL = payload.linkURL { data["linkURL"] = linkURL }
         if let linkTitle = payload.linkTitle { data["linkTitle"] = linkTitle }
@@ -1023,10 +1379,16 @@ struct NoteEntry: Codable, Identifiable, Equatable {
     var field1: String
     var field1RichText: String?
     var contactName: String? = nil
+    /// People on the moment; legacy `contactName` is merged on read (first / single).
+    var contactNames: [String]? = nil
     var collectionName: String? = nil
+    /// Saved user collections this note belongs to (View can show one stack per title). Legacy `collectionName` is merged on read.
+    var collectionNames: [String]? = nil
     var selectedButton: String
     var timeFrame: String
     var photoURL: String?
+    /// Additional / ordered photos; legacy `photoURL` is merged on read (typically first / cover).
+    var photoURLs: [String]? = nil
     var linkURL: String?
     var links: [NoteLink]?
     var linkTitle: String?
@@ -1049,6 +1411,91 @@ struct NoteEntry: Codable, Identifiable, Equatable {
     // Shared/imported note provenance
     var sharedFromUserId: String?
     var sharedFromNoteId: String?
+
+    var isImportedSharedNote: Bool {
+        sharedFromUserId != nil || sharedFromNoteId != nil
+    }
+
+    /// Merges `photoURLs` and legacy `photoURL` (deduped by normalized URL string, order preserved).
+    func resolvedPhotoURLs() -> [String] {
+        var raw: [String] = []
+        if let arr = photoURLs {
+            for s in arr {
+                let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty { raw.append(t) }
+            }
+        }
+        if let s = photoURL {
+            let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !t.isEmpty { raw.append(t) }
+        }
+        var seen = Set<String>()
+        var out: [String] = []
+        for t in raw {
+            let k = NoteEntry.normalizedPhotoURLKey(t)
+            if seen.insert(k).inserted {
+                out.append(t)
+            }
+        }
+        return out
+    }
+
+    static func normalizedPhotoURLKey(_ urlString: String) -> String {
+        urlString.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// Firestore may store `contactNames` (array) and/or legacy `contactName` (string). Never drop either on read.
+    func resolvedContactNames() -> [String] {
+        var raw: [String] = []
+        if let arr = contactNames {
+            for s in arr {
+                let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty { raw.append(t) }
+            }
+        }
+        if let s = contactName {
+            let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !t.isEmpty { raw.append(t) }
+        }
+        var seen = Set<String>()
+        var out: [String] = []
+        for t in raw {
+            let k = t.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            if seen.insert(k).inserted {
+                out.append(t)
+            }
+        }
+        return out
+    }
+
+    /// Firestore may store `collectionNames` (array) and/or legacy `collectionName` (string). Never drop either on read.
+    func resolvedSavedCollectionTitles() -> [String] {
+        var raw: [String] = []
+        if let arr = collectionNames {
+            for s in arr {
+                let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty { raw.append(t) }
+            }
+        }
+        if let s = collectionName {
+            let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !t.isEmpty { raw.append(t) }
+        }
+        var seen = Set<String>()
+        var out: [String] = []
+        for t in raw {
+            let k = NoteEntry.normalizedSavedCollectionKey(t)
+            if seen.insert(k).inserted {
+                out.append(t)
+            }
+        }
+        return out
+    }
+
+    static func normalizedSavedCollectionKey(_ title: String) -> String {
+        title.trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+    }
 }
 
 struct UptoCluster: Codable, Identifiable, Equatable {

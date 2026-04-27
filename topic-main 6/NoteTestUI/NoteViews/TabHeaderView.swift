@@ -7,6 +7,11 @@
 
 import SwiftUI
 
+extension Notification.Name {
+    /// Fired when the save-to-View tab flight tucks the card in; the Add-screen header’s “View” label bounces.
+    static let viewTabHeaderSaveFlightBounce = Notification.Name("viewTabHeaderSaveFlightBounce")
+}
+
 enum Tab {
     case add
     case drafts
@@ -27,10 +32,16 @@ struct TabHeaderView: View {
     var onSwitchToDrafts: () -> Void = {}
     /// Sort order for View tab note carousels; the control is only shown when `isViewNotesScreen` is true.
     @Binding var viewNotesSort: ViewNotesSortOption
+    @AppStorage(ViewNotesIncludeSharedPreference.appStorageKey) private var includeSharedNotesInView: Bool = true
+    @AppStorage(ViewNotesIncludeCollectionsPreference.appStorageKey) private var groupCollectionsInView: Bool = true
 
     /// Add tab only: enables the header Done control (requires non-empty note text).
     var addComposerDoneEnabled: Bool = false
+    var addComposerDoneTitle: String = "Done"
     var onAddComposerDone: () -> Void = {}
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+
+    @State private var viewTabLabelBounceOffset: CGFloat = 0
 
     private var isAddSelected: Bool {
         !isViewNotesScreen && selectedTab == .add
@@ -43,6 +54,8 @@ struct TabHeaderView: View {
     private var isDraftsSelected: Bool {
         !isViewNotesScreen && selectedTab == .drafts
     }
+
+    private var viewNotesMenuRowIconSize: CGFloat { 14 }
 
     var body: some View {
         ZStack {
@@ -74,24 +87,49 @@ struct TabHeaderView: View {
                             Button {
                                 viewNotesSort = option
                             } label: {
-                                HStack {
+                                HStack(spacing: 10) {
+                                    Image(systemName: option.menuIconName)
+                                        .font(.system(size: viewNotesMenuRowIconSize, weight: .semibold))
+                                        .frame(width: 20, alignment: .center)
                                     Text(option.menuLabel)
+                                    Spacer(minLength: 8)
                                     if viewNotesSort == option {
                                         Image(systemName: "checkmark")
+                                            .font(.system(size: 13, weight: .semibold))
                                     }
                                 }
                             }
                         }
+                        Divider()
+                        Toggle(isOn: $includeSharedNotesInView) {
+                            HStack(spacing: 10) {
+                                Image(systemName: "link")
+                                    .font(.system(size: viewNotesMenuRowIconSize, weight: .semibold))
+                                    .frame(width: 20, alignment: .center)
+                                Text("Inc. shared")
+                            }
+                        }
+                        .controlSize(.small)
+                        .accessibilityLabel("Include shared notes")
+                        Toggle(isOn: $groupCollectionsInView) {
+                            HStack(spacing: 10) {
+                                Text("Inc. collections")
+                                Spacer(minLength: 4)
+                                CollectionStackCardsGlyph(symbolSize: 12, style: .layeredSurface)
+                                    .frame(width: 20, alignment: .center)
+                            }
+                        }
+                        .controlSize(.small)
+                        .accessibilityLabel("Include collections")
                     } label: {
                         Image(systemName: "arrow.up.arrow.down")
                             .font(.system(size: 18, weight: .semibold))
                             .foregroundColor(.black)
                             .frame(width: 44, height: 30, alignment: .center)
                     }
-                    .buttonStyle(.plain)
                 } else if selectedTab == .add {
                     Button(action: onAddComposerDone) {
-                        Text("Done")
+                        Text(addComposerDoneTitle)
                             .font(.system(size: 15, weight: .semibold))
                             .padding(.horizontal, 14)
                             .padding(.vertical, 6)
@@ -113,6 +151,7 @@ struct TabHeaderView: View {
                         onSwitchToAdd()
                     } else {
                         selectedTab = .add
+                        NotificationCenter.default.post(name: .addComposerEngageRequested, object: nil)
                     }
                 }) {
                     Text("Add")
@@ -140,6 +179,17 @@ struct TabHeaderView: View {
                                 .background(Circle().fill(Color.black))
                         }
                     }
+                    .background {
+                        if !isViewNotesScreen {
+                            GeometryReader { g in
+                                Color.clear.preference(
+                                    key: ViewTabHeaderSegmentFrameKey.self,
+                                    value: g.frame(in: .named(AddTabContentCoordinateSpace.name))
+                                )
+                            }
+                        }
+                    }
+                    .offset(y: viewTabLabelBounceOffset)
                 }
                 .buttonStyle(.plain)
 
@@ -164,7 +214,35 @@ struct TabHeaderView: View {
         .padding(.horizontal)
         .padding(.top, 20)
         .padding(.bottom, 10)
+        .onReceive(NotificationCenter.default.publisher(for: .viewTabHeaderSaveFlightBounce)) { _ in
+            guard !isViewNotesScreen else { return }
+            runViewTabSaveFlightBounce()
+        }
         .animation(.easeInOut, value: selectedTab)
         .animation(.easeInOut, value: isViewNotesScreen)
+    }
+
+    private func runViewTabSaveFlightBounce() {
+        if accessibilityReduceMotion {
+            withAnimation(.easeOut(duration: 0.2)) { viewTabLabelBounceOffset = -3 }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                withAnimation(.easeInOut(duration: 0.15)) { viewTabLabelBounceOffset = 0 }
+            }
+            return
+        }
+        viewTabLabelBounceOffset = 0
+        withAnimation(.spring(response: 0.26, dampingFraction: 0.55)) {
+            viewTabLabelBounceOffset = -5
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.65)) {
+                viewTabLabelBounceOffset = 3
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+            withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) {
+                viewTabLabelBounceOffset = 0
+            }
+        }
     }
 }

@@ -64,12 +64,28 @@ struct AddShortListNameView: View {
         }
     }
 
-    private var nameField: some View {
+    /// Rename flow (e.g. note detail): grey tonal field.
+    private var renameNameField: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 24)
                 .stroke(Color.gray, lineWidth: 1.0)
                 .background(Color.gray.opacity(0.2).clipShape(.capsule))
             TextField("Type name...", text: $text)
+                .padding(.horizontal)
+        }
+        .frame(height: 48)
+    }
+
+    /// View tab — new collection: white field.
+    private var newCollectionNameField: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(Color.white)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .stroke(Color.black.opacity(0.18), lineWidth: 1)
+                )
+            TextField("Create new collection...", text: $text)
                 .padding(.horizontal)
         }
         .frame(height: 48)
@@ -101,7 +117,7 @@ struct AddShortListNameView: View {
                 .fontWeight(.medium)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, 8)
-            nameField
+            renameNameField
             saveButton
             Spacer(minLength: 0)
         }
@@ -116,12 +132,8 @@ struct AddShortListNameView: View {
                     .fontWeight(.semibold)
                     .padding(.top, 4)
 
-                Text("Create New Collection")
-                    .font(.headline)
-                    .padding(.top, 2)
-
-                nameField
-                    .padding(.top, 2)
+                newCollectionNameField
+                    .padding(.top, 4)
 
                 saveButton
                     .frame(maxWidth: .infinity)

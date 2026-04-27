@@ -20,7 +20,7 @@ struct ClusterCarouselView: View {
                     ForEach(clusters, id: \.id) { cluster in
                         let clusterId = cluster.id ?? ""
                         let notes = entries.filter { $0.autoSemanticClusterId == clusterId }
-                        let imageURL = notes.compactMap { $0.photoURL }.compactMap(URL.init).first
+                        let imageURL = notes.compactMap { $0.resolvedPhotoURLs().first }.compactMap { URL(string: $0) }.first
                         NavigationLink(
                             destination: ClusterNotesView(
                                 cluster: cluster,

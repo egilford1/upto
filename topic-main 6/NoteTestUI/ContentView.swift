@@ -29,20 +29,30 @@ struct ContentView: View {
     @State private var showOnboarding = false
     /// Composer (`.add`) vs local draft list (`.drafts`) inside the Add root tab.
     @Binding var selectedTab: Tab
-    @State private var openDraftRequestId: UUID?
+    @Binding var openDraftRequestId: UUID?
     /// Drives the Add-tab header Done control (mirrors former keyboard-toolbar gating).
     @State private var addComposerHeaderDoneEnabled = false
+    @State private var addComposerHeaderDoneTitle = "Done"
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var viewTabHeaderSegmentFrame: CGRect = .zero
+    @State private var saveToViewFlightEntry: NoteEntry?
+    @State private var saveToViewFlightStartRect: CGRect = .zero
+    @State private var saveToViewFlightEndRect: CGRect = .zero
+    @State private var showSaveToViewFlight: Bool = false
+    @State private var saveToViewFlightPrefetchedCover: UIImage?
 
     init(
         revealAppTabBar: Binding<Bool> = .constant(true),
         selectedAppTab: Binding<AppTab> = .constant(.add),
         notesAddedCount: Binding<Int> = .constant(0),
-        selectedTab: Binding<Tab> = .constant(.add)
+        selectedTab: Binding<Tab> = .constant(.add),
+        openDraftRequestId: Binding<UUID?> = .constant(nil)
     ) {
         _revealAppTabBar = revealAppTabBar
         _selectedAppTab = selectedAppTab
         _notesAddedCount = notesAddedCount
         _selectedTab = selectedTab
+        _openDraftRequestId = openDraftRequestId
         UISegmentedControl.appearance().selectedSegmentTintColor = .white
         UISegmentedControl.appearance().backgroundColor = .black
         UISegmentedControl.appearance().setTitleTextAttributes([.font: UIFont.preferredFont(forTextStyle: .largeTitle)], for: .normal)
@@ -52,7 +62,7 @@ struct ContentView: View {
 
     var body: some View {
         NavigationView {
-            VStack(spacing: 0) {
+            ZStack {
                 VStack(spacing: 0) {
                     TabHeaderView(
                         selectedTab: $selectedTab,
@@ -65,6 +75,7 @@ struct ContentView: View {
                         onSwitchToAdd: {},
                         viewNotesSort: .constant(.boosted),
                         addComposerDoneEnabled: addComposerHeaderDoneEnabled,
+                        addComposerDoneTitle: addComposerHeaderDoneTitle,
                         onAddComposerDone: {
                             NotificationCenter.default.post(name: .addComposerHeaderDoneRequested, object: nil)
                         }
@@ -80,7 +91,15 @@ struct ContentView: View {
                             notesAddedCount: $notesAddedCount,
                             revealAppTabBar: $revealAppTabBar,
                             headerDoneButtonEnabled: $addComposerHeaderDoneEnabled,
-                            onSwitchToAllNotes: { selectedAppTab = .view }
+                            headerDoneButtonTitle: $addComposerHeaderDoneTitle,
+                            onSwitchToAllNotes: { selectedAppTab = .view },
+                            onNoteSavedToViewTabFlight: { entry, startRect, cover in
+                                saveToViewFlightStartRect = startRect
+                                saveToViewFlightEndRect = viewTabHeaderSegmentFrame
+                                saveToViewFlightEntry = entry
+                                saveToViewFlightPrefetchedCover = cover
+                                showSaveToViewFlight = true
+                            }
                         )
                         .opacity(selectedTab == .add ? 1 : 0)
                         .allowsHitTesting(selectedTab == .add)
@@ -95,10 +114,33 @@ struct ContentView: View {
                         .allowsHitTesting(selectedTab == .drafts)
                         .accessibilityHidden(selectedTab != .drafts)
                     }
+                    .padding(.top, selectedTab == .add ? -10 : 0)
+                    .zIndex(selectedTab == .add ? 1 : 0)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .background(Color.white)
 
-                    Spacer()
+                if showSaveToViewFlight, let entry = saveToViewFlightEntry {
+                    SavedNoteToViewTabFlightOverlay(
+                        entry: entry,
+                        prefetchedCover: saveToViewFlightPrefetchedCover,
+                        startRect: saveToViewFlightStartRect,
+                        endRect: saveToViewFlightEndRect,
+                        reduceMotion: reduceMotion,
+                        onViewTabAbsorb: {
+                            NotificationCenter.default.post(name: .viewTabHeaderSaveFlightBounce, object: nil)
+                        },
+                        onComplete: {
+                            showSaveToViewFlight = false
+                            saveToViewFlightEntry = nil
+                            saveToViewFlightPrefetchedCover = nil
+                        }
+                    )
+                    .zIndex(1000)
                 }
             }
+            .coordinateSpace(name: AddTabContentCoordinateSpace.name)
+            .onPreferenceChange(ViewTabHeaderSegmentFrameKey.self) { viewTabHeaderSegmentFrame = $0 }
             .navigationBarHidden(true)
             .onChange(of: selectedTab) { newTab in
                 if newTab != .add {
@@ -169,27 +211,48 @@ struct AppTabView: View {
     @State private var isShowingNoteDetail = false
     @State private var noteDetailEntry: NoteEntry?
     @State private var addStackTab: Tab = .add
+    @State private var openDraftRequestId: UUID?
     @State private var sharedNoteSheetItem: SharedNoteSheetItem?
     /// Full-screen overlay (tab bar stays visible in the cleared strip below).
     @State private var sharedCollectionShareId: String?
     @State private var tabBarBottomReserve: CGFloat = 83
+    @StateObject private var carouselDeleteMode = CarouselDeleteModeStore()
 
     init() {
-        UITabBar.appearance().tintColor = UIColor.white
-        UITabBar.appearance().unselectedItemTintColor = UIColor.gray
-        UITabBar.appearance().backgroundColor = UIColor.white
+        // Icon colours only — do not set `UITabBarAppearance` here; that stacks an extra grey layer
+        // under SwiftUI’s tab bar. Bar fill is opaque white via `.toolbarBackground` on `TabView`.
+        UITabBar.appearance().tintColor = .black
+        UITabBar.appearance().unselectedItemTintColor = .systemGray
+    }
+
+    /// `UITabBar` only shows SF Symbols or `UIImage`s — a SwiftUI `Canvas` in `tabItem` renders empty.
+    private func collectionsTabBarUIImage() -> UIImage {
+        if let custom = CollectionStackCardsGlyph.barButtonImage(pointSize: 25) {
+            return custom
+        }
+        let symbol = UIImage(systemName: "rectangle.stack")
+            ?? UIImage(systemName: "square.stack")
+            ?? UIImage()
+        return symbol.withRenderingMode(.alwaysTemplate)
     }
 
     var body: some View {
         ZStack {
+            // Fills the system “shelf” between tab content and the bar when UIKit tab-bar
+            // appearance isn’t customized (avoids the light grey strip from default materials).
+            Color.white
+                .ignoresSafeArea(edges: .bottom)
+
             TabView(selection: $selectedAppTab) {
                 ContentView(
                     revealAppTabBar: $revealAppTabBar,
                     selectedAppTab: $selectedAppTab,
                     notesAddedCount: $notesAddedCount,
-                    selectedTab: $addStackTab
+                    selectedTab: $addStackTab,
+                    openDraftRequestId: $openDraftRequestId
                 )
                     .environmentObject(firestoreManager)
+                    .environmentObject(carouselDeleteMode)
                     .environmentObject(SharePayloadStore.shared)
                     .environmentObject(NoteDraftStore.shared)
                     .notesAppTabBarVisibility(selectedAppTab != .add || revealAppTabBar)
@@ -200,13 +263,19 @@ struct AppTabView: View {
 
                 ViewTab(
                     firestoreManager: firestoreManager,
-                    onSwipeToAdd: { selectedAppTab = .add },
+                    onSwipeToAdd: {
+                        addStackTab = .add
+                        selectedAppTab = .add
+                    },
                     selectedDetailEntry: $noteDetailEntry,
                     isShowingDetail: $isShowingNoteDetail,
                     notesAddedCount: $notesAddedCount,
-                    selectedAppTab: $selectedAppTab
+                    selectedAppTab: $selectedAppTab,
+                    selectedAddTab: $addStackTab,
+                    openDraftRequestId: $openDraftRequestId
                 )
                 .environmentObject(firestoreManager)
+                .environmentObject(carouselDeleteMode)
                 .environmentObject(NoteDraftStore.shared)
                 .notesAppTabBarVisibility(true)
                 .tag(AppTab.view)
@@ -216,12 +285,22 @@ struct AppTabView: View {
 
                 ShortListTabView()
                     .environmentObject(firestoreManager)
+                    .environmentObject(carouselDeleteMode)
                     .notesAppTabBarVisibility(true)
                     .tag(AppTab.collections)
                     .tabItem {
-                        Label("Collections", systemImage: "rectangle.stack")
+                        Label {
+                            Text("Collections")
+                        } icon: {
+                            Image(uiImage: collectionsTabBarUIImage())
+                                .renderingMode(.template)
+                        }
                     }
             }
+            .toolbarBackground(Color.white, for: .tabBar)
+            .toolbarBackground(.visible, for: .tabBar)
+            .toolbarColorScheme(.light, for: .tabBar)
+            .tint(.black)
 
             if let collId = sharedCollectionShareId {
                 VStack(spacing: 0) {
@@ -245,11 +324,6 @@ struct AppTabView: View {
             }
         }
         .onAppear {
-            DispatchQueue.main.async {
-                UITabBar.appearance().tintColor = UIColor.white
-                UITabBar.appearance().unselectedItemTintColor = UIColor.gray
-                UITabBar.appearance().backgroundColor = UIColor.white
-            }
             firestoreManager.fetchData(for: firestoreManager.userId)
             refreshTabBarBottomReserve()
         }
@@ -258,6 +332,7 @@ struct AppTabView: View {
                 isShowingNoteDetail = false
                 noteDetailEntry = nil
             }
+            carouselDeleteMode.deactivate()
             refreshTabBarBottomReserve()
         }
         .onChange(of: sharePayloadStore.pendingSharedNoteId) { noteId in

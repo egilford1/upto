@@ -1,14 +1,105 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <link rel="icon" href="/upto-site-icon.png" type="image/png" sizes="any" />
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Upto.</title>
+  <meta name="description" content="Save your interesting moments — capture, rate, and resurface what matters." />
+  <link rel="icon" href="/upto-site-icon.png" type="image/png" sizes="any">
   <link rel="apple-touch-icon" href="/upto-site-icon.png" />
-  <title>Upto</title>
-  <meta name="description" content="Save ideas that come up in conversation." />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@0,400;0,500;1,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/upto-marketing/marketing.css">
 </head>
 <body>
-  <p>Upto</p>
+
+  <div class="hero">
+    <nav class="nav">
+      <ul class="nav-links">
+        <li><a href="#">About</a></li>
+        <li><a href="#">How it works</a></li>
+        <li><a href="#">Sign in</a></li>
+      </ul>
+    </nav>
+    <div class="main">
+      <div class="right-accent">
+        <div class="vline"></div>
+        <div class="diamond"></div>
+        <div class="vline"></div>
+      </div>
+      <p class="eyebrow">Personal capture · Life resurfaced</p>
+      <div class="title-block">
+        <h1 class="title">UPTO.</h1>
+        <div class="title-rule"></div>
+        <p class="subtext"><span>[</span><span id="typed"></span><span>]</span></p>
+        <div class="underline-short"></div>
+      </div>
+    </div>
+  </div>
+
+  <section class="about">
+    <p class="about-body">A capture and resurface tool for your most interesting moments. Enter visual notes, rate them and the mechanics behind Upto's ranking system use your weightings and a time decay model to push your most compelling moments to the front of the line.</p>
+  </section>
+
+  <section class="ranking-section">
+    <canvas id="rankingCanvas"></canvas>
+  </section>
+
+  <div class="features">
+
+    <div class="feature">
+      <div class="feature-text">
+        <span class="feature-index">01 — Resurface</span>
+        <h3 class="feature-heading">Resurface your most interesting memories by giving each note a rating.</h3>
+        <div class="feature-rule"></div>
+        <p class="feature-body">The higher you rate something, the longer it stays top of mind. Over time, notes gradually fade with the decay model. Low rated notes fade quickly, your most interesting ones slowly — but can always be resurfaced.</p>
+      </div>
+      <div class="feature-visual">
+        <canvas id="ratingCanvas"></canvas>
+      </div>
+    </div>
+
+    <div class="feature">
+      <div class="feature-text">
+        <span class="feature-index">02 — Visualise</span>
+        <h3 class="feature-heading">Every note gets an image, making browsing your moments visually satisfying.</h3>
+        <div class="feature-rule"></div>
+        <p class="feature-body">Each capture is paired with an image that brings it to life. Your timeline becomes something worth returning to.</p>
+      </div>
+      <div class="feature-visual">
+        <div class="tv-scene">
+          <div class="tv-card">
+            <div class="tv-card-image">
+              <canvas id="tvCanvas" width="200" height="140"></canvas>
+            </div>
+            <div class="tv-card-body">
+              <div class="tv-card-title" id="tvTitle">—</div>
+              <div class="tv-card-sub" id="tvSub">adding image...</div>
+            </div>
+            <svg class="tv-card-heart" viewBox="0 0 24 24"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" fill="none" stroke="#666" stroke-width="1.5"/></svg>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="feature">
+      <div class="feature-text">
+        <span class="feature-index">03 — Collect</span>
+        <h3 class="feature-heading">Group moments into collections and share them with the people that were there.</h3>
+        <div class="feature-rule"></div>
+        <p class="feature-body">Collect related moments into a shared space. The people who were part of it can add their own — building a record together.</p>
+      </div>
+      <div class="feature-visual">
+        <div class="collection-scene" id="collectionScene"></div>
+      </div>
+    </div>
+
+  </div>
+
+  <section class="purpose">
+    <p class="purpose-body">Founded on the belief that life is interesting and a life remembered is more frothy than one that isn't. Every entry is evidence of that.</p>
+  </section>
+
+  <script src="/upto-marketing/marketing.js"></script>
 </body>
 </html>

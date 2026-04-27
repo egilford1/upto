@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import FirebaseAuth
 
 private struct CollectionImportItem: Identifiable {
@@ -99,7 +100,10 @@ struct SharedCollectionPreviewView: View {
             }
         }
         .background(Color.white)
-        .onAppear(perform: loadCollection)
+        .onAppear {
+            resignFirstResponderFromBackgroundFields()
+            loadCollection()
+        }
         .sheet(isPresented: Binding(
             get: { detailItemId != nil },
             set: { if !$0 { detailItemId = nil } }
@@ -155,26 +159,12 @@ struct SharedCollectionPreviewView: View {
     private var mainContent: some View {
         ZStack(alignment: .bottom) {
             VStack(spacing: 0) {
-                HStack {
-                    Spacer()
-                    Button(action: close) {
-                        Image(systemName: "chevron.backward")
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundColor(.black)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.trailing, 8)
-                    .accessibilityLabel("Back")
-                }
-
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: "rectangle.stack.fill")
-                                .font(.system(size: 18))
-                                .foregroundColor(.black.opacity(0.6))
+                            CollectionStackCardsGlyph(symbolSize: 17, style: .layeredSurface)
+                                .opacity(0.6)
+                                .padding(.top, 2)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Shared collection")
                                     .font(.system(size: 15, weight: .semibold))
@@ -187,42 +177,70 @@ struct SharedCollectionPreviewView: View {
                                     .foregroundColor(.gray)
                             }
                             Spacer(minLength: 0)
+                            Button(action: close) {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 18, weight: .semibold))
+                                    .foregroundColor(.black)
+                                    .frame(minWidth: 44, minHeight: 44, alignment: .topTrailing)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Close")
                         }
                         .padding(.horizontal)
                         .padding(.top, 8)
                         .padding(.bottom, 28)
 
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(alignment: .top, spacing: 10) {
-                                ForEach(Array(items.indices), id: \.self) { idx in
-                                    sharedCollectionCarouselCard(item: $items[idx])
+                        if items.isEmpty {
+                            Color.clear
+                                .frame(height: 18)
+                        } else {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(alignment: .top, spacing: 10) {
+                                    ForEach(Array(items.indices), id: \.self) { idx in
+                                        sharedCollectionCarouselCard(item: $items[idx])
+                                    }
                                 }
+                                .padding(.horizontal)
+                                .padding(.vertical, 14)
                             }
-                            .padding(.horizontal)
-                            .padding(.vertical, 6)
+                            .frame(minHeight: 210, alignment: .center)
                         }
-                        .frame(minHeight: 150, alignment: .top)
                     }
-                    .padding(.bottom, 100)
+                    .padding(.bottom, 170)
                 }
             }
 
-            // Floating icons — same rhythm as `SharedNotePreviewView` / `CardDetails`: edit · delete · accept.
-            HStack(spacing: 30) {
-                FloatingButton(icon: "pencil.circle") {
-                    showCollectionRename = true
+            // Primary action matches profile-style black buttons; edit/delete stay as floating circles below.
+            VStack(spacing: 24) {
+                HStack {
+                    Spacer(minLength: 0)
+                    Button {
+                        guard selectedCount > 0, !isSaving else { return }
+                        showContactPicker = true
+                    } label: {
+                        Text("Add Collection")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 18)
+                            .background(Color.black)
+                            .cornerRadius(30)
+                    }
+                    .opacity(selectedCount > 0 && !isSaving ? 1 : 0.45)
+                    .disabled(selectedCount == 0 || isSaving)
+                    Spacer(minLength: 0)
                 }
 
-                FloatingButton(icon: "trash.circle") {
-                    close()
-                }
+                HStack(spacing: 30) {
+                    FloatingButton(icon: "pencil.circle", iconSize: 26, contentPadding: 12) {
+                        showCollectionRename = true
+                    }
 
-                FloatingButton(icon: "checkmark.circle") {
-                    guard selectedCount > 0, !isSaving else { return }
-                    showContactPicker = true
+                    FloatingButton(icon: "trash.circle", iconSize: 26, contentPadding: 12) {
+                        close()
+                    }
                 }
-                .opacity(selectedCount > 0 && !isSaving ? 1 : 0.45)
-                .disabled(selectedCount == 0 || isSaving)
             }
             .padding(.bottom, 20)
             .background(Color.clear)
@@ -246,12 +264,12 @@ struct SharedCollectionPreviewView: View {
                         Color.gray
                     }
                     .aspectRatio(contentMode: .fill)
-                    .frame(width: 135, height: 80)
+                    .frame(width: 134, height: 80)
                     .clipped()
                     .cornerRadius(15)
                 } else {
                     Color.gray
-                        .frame(width: 135, height: 80)
+                        .frame(width: 134, height: 80)
                         .cornerRadius(15)
                 }
 
@@ -281,7 +299,7 @@ struct SharedCollectionPreviewView: View {
         .background(Color.white)
         .cornerRadius(15)
         .shadow(color: Color(red: 0, green: 0, blue: 0, opacity: 0.15), radius: 4, x: 2, y: 2)
-        .frame(width: 134, height: 130)
+        .frame(width: 134)
     }
 
     private func close() {
@@ -289,6 +307,13 @@ struct SharedCollectionPreviewView: View {
             onDismiss()
         } else {
             dismiss()
+        }
+    }
+
+    /// Shared collection opens as an overlay while Add tab fields may still be first responder.
+    private func resignFirstResponderFromBackgroundFields() {
+        DispatchQueue.main.async {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         }
     }
 
@@ -303,6 +328,11 @@ struct SharedCollectionPreviewView: View {
                     items = payload.notes.map {
                         CollectionImportItem(payload: $0, isSelected: true)
                     }
+                    let sharedPrefetch = payload.notes.prefix(50).compactMap { note -> URL? in
+                        guard let s = note.photoURL?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
+                        return URL(string: s)
+                    }
+                    ImageLocalStore.shared.prefetch(urls: Array(sharedPrefetch))
                 case .failure(let err):
                     loadError = err.localizedDescription
                 }

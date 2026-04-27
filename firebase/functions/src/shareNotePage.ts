@@ -7,6 +7,8 @@ const WEB_HOST = "conversationnotes-e34b2.web.app";
 const SITE_ICON_URL = `https://${WEB_HOST}/upto-site-icon.png`;
 /** Crawlers prefer raster OG images; swap for a hosted brand asset on Firebase Hosting when available. */
 const DEFAULT_OG_IMAGE = "https://placehold.co/1200x630/111111/ffffff/png?text=Upto";
+/** Set to your App Store product URL when the app is live (used on shared-note web pages). */
+const APP_STORE_URL = "#";
 
 function escapeHtml(s: string): string {
   return s
@@ -232,6 +234,13 @@ async function handleSingleNoteShare(
     .card { background: var(--card); border-radius: 16px; padding: 20px; box-shadow: 0 8px 32px rgba(0,0,0,0.06); }
     .hero { width: 100%; border-radius: 12px; margin-bottom: 16px; display: block; background: #222; aspect-ratio: 16/10; object-fit: cover; }
     .title { font-size: 22px; font-weight: 700; line-height: 1.25; margin: 0; white-space: pre-wrap; }
+    .download-btn {
+      display: block; width: 100%; box-sizing: border-box; margin-top: 20px;
+      padding: 14px 20px; background: #000; color: #fff; text-align: center;
+      text-decoration: none; font-size: 17px; font-weight: 600; border-radius: 30px;
+      font-family: inherit; -webkit-tap-highlight-color: transparent;
+    }
+    .download-btn:active { opacity: 0.85; }
     .hint { margin-top: 28px; font-size: 14px; color: var(--muted); line-height: 1.4; }
   </style>
 </head>
@@ -246,6 +255,7 @@ async function handleSingleNoteShare(
       }
       <h1 class="title">${bodyText.replace(/\n/g, "<br/>")}</h1>
     </div>
+    <a class="download-btn" href="${attrEscape(APP_STORE_URL)}">Download App</a>
     <p class="hint">Don't have the app? You can read this note here. If you use Upto on your phone, open this same link there to jump straight into the app.</p>
   </div>
 </body>
@@ -380,6 +390,13 @@ async function handleCollectionShare(
     .stack-wrap { position: relative; height: 140px; margin-bottom: 18px; }
     .title { font-size: 22px; font-weight: 700; line-height: 1.25; margin: 0 0 8px; white-space: pre-wrap; }
     .count { font-size: 15px; color: var(--muted); margin: 0 0 16px; }
+    .download-btn {
+      display: block; width: 100%; box-sizing: border-box; margin-top: 20px;
+      padding: 14px 20px; background: #000; color: #fff; text-align: center;
+      text-decoration: none; font-size: 17px; font-weight: 600; border-radius: 30px;
+      font-family: inherit; -webkit-tap-highlight-color: transparent;
+    }
+    .download-btn:active { opacity: 0.85; }
     .hint { margin-top: 28px; font-size: 14px; color: var(--muted); line-height: 1.4; }
   </style>
 </head>
@@ -391,6 +408,7 @@ async function handleCollectionShare(
       <h1 class="title">${titleHtml}</h1>
       <p class="count">${noteCount} notes</p>
     </div>
+    <a class="download-btn" href="${attrEscape(APP_STORE_URL)}">Download App</a>
     <p class="hint">Open this link in the Upto app on your phone to add these notes.</p>
   </div>
 </body>

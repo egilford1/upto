@@ -14,35 +14,16 @@ struct ShortListTabView:View {
     @AppStorage(ViewNotesSortOption.appStorageKey) private var sortOptionRaw: String = ViewNotesSortOption.boosted.rawValue
     @State private var shareFailureMessage: String?
     @State private var showShareFailure = false
+    @State private var displayMode: CollectionsDisplayMode = .collections
     private var sortMode: ViewNotesSortOption {
         ViewNotesSortOption(rawValue: sortOptionRaw) ?? .boosted
     }
     
     var body: some View {
         NavigationView {
-            VStack {
-               
+            VStack(spacing: 0) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 15) {
-                        let suggestedClusters = uptoClustersHavingNotes(
-                            (vm.confirmedClusters + vm.autoSemanticClusters)
-                                .sorted { (a, b) in
-                                    let ad = a.lastNoteAt?.dateValue() ?? Date.distantPast
-                                    let bd = b.lastNoteAt?.dateValue() ?? Date.distantPast
-                                    return ad > bd
-                                },
-                            entries: vm.entries
-                        )
-                        if !suggestedClusters.isEmpty {
-                            CollectionsCarouselView(
-                                title: "Suggested topics",
-                                clusters: suggestedClusters,
-                                entries: vm.entries,
-                                firestoreManager: vm
-                            )
-                            .padding(.top, 6)
-                        }
-
                         if vm.allFolders.contains(where: { folder in
                             !vm.resolvedOrderedNotes(for: folder, sortMode: sortMode).isEmpty
                         }) {
@@ -50,6 +31,7 @@ struct ShortListTabView:View {
                                 folders: vm.allFolders,
                                 firestoreManager: vm,
                                 sortMode: sortMode,
+                                displayMode: displayMode,
                                 shortlist: $vm.shortlist,
                                 onToggleFavorite: { entry in
                                     withAnimation {
@@ -85,8 +67,9 @@ struct ShortListTabView:View {
                     }
                     .padding(.bottom, 8)
                 }
-                
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .background(Color.white)
             .overlay {
                 if vm.showProgress {
                     ProgressView()
@@ -110,6 +93,43 @@ struct ShortListTabView:View {
                             .underline(true, color: .black)
                     }
                 }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    HStack(spacing: 0) {
+                        Button(action: { displayMode = .collections }) {
+                            Image(systemName: "square.stack.3d.up.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(displayMode == .collections ? .white : .black.opacity(0.75))
+                                .frame(width: 40, height: 24)
+                                .background(
+                                    Capsule()
+                                        .fill(displayMode == .collections ? Color.black : Color.clear)
+                                )
+                        }
+                        .buttonStyle(.plain)
+
+                        Button(action: { displayMode = .people }) {
+                            Image(systemName: "person.2.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(displayMode == .people ? .white : .black.opacity(0.75))
+                                .frame(width: 40, height: 24)
+                                .background(
+                                    Capsule()
+                                        .fill(displayMode == .people ? Color.black : Color.clear)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.vertical, 2)
+                    .padding(.horizontal, 3)
+                    .background(
+                        Capsule()
+                            .fill(Color.white.opacity(0.9))
+                    )
+                    .overlay(
+                        Capsule()
+                            .stroke(Color.black.opacity(0.12), lineWidth: 0.8)
+                    )
+                }
                 
             }
             .onAppear {
@@ -128,9 +148,19 @@ struct ShortListTabView:View {
     }
 
     private func prefetchImages(from folders: [ShortListItem]) {
-        let entries = folders.flatMap { $0.entries ?? [] }
-        let urls = entries.compactMap { $0.photoURL }.compactMap(URL.init)
-        ImageLocalStore.shared.prefetch(urls: Array(urls.prefix(100)))
+        var urls: [URL] = []
+        let allEntries = folders.flatMap { $0.entries ?? [] }
+        let recent = allEntries.sorted { $0.createdAt.dateValue() > $1.createdAt.dateValue() }
+        for entry in recent.prefix(50) {
+            if let url = ImageLocalStore.coverPhotoURL(for: entry) { urls.append(url) }
+        }
+        for folder in folders {
+            let ordered = vm.resolvedOrderedNotes(for: folder, sortMode: sortMode)
+            for entry in ordered.prefix(10) {
+                if let url = ImageLocalStore.coverPhotoURL(for: entry) { urls.append(url) }
+            }
+        }
+        ImageLocalStore.shared.prefetch(urls: urls)
     }
 }
 
@@ -186,7 +216,7 @@ struct ShortListCategoryView: View {
                                 .background(Color.white)
                                 .cornerRadius(15)
                                 .shadow(color: Color(red: 0, green: 0, blue: 0, opacity: 0.15), radius: 4, x: 2, y: 2)
-                                .frame(width: 134, height: 130) // Adjusted height to accommodate additional elements
+                                .frame(width: 134, height: StoryCard.carouselLayoutHeight)
                             }
                         }
                     }

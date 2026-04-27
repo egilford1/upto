@@ -1,0 +1,57 @@
+================================================================================
+UPTO — App Store Connect copy (en-US)
+Paste fields into App Store Connect → Your App → App Store → [locale].
+Official screenshot sizes: https://developer.apple.com/help/app-store-connect/reference/screenshot-specifications/
+================================================================================
+
+--- App name (max 30 characters) ---
+Upto.
+
+--- Subtitle (max 30 characters) ---
+Capture & resurface moments
+
+--- Promotional text (max 170; can change anytime without a new binary) ---
+Save visual notes, rate how interesting they are, and let Upto resurface what matters most. Collections keep shared moments in one place.
+
+--- Keywords (max 100 characters, comma-separated, no spaces after commas) ---
+notes,journal,memory,photos,collections,shared,scrapbook,capture,timeline,interesting
+
+--- Description (max 4000 characters) ---
+Upto is a personal capture tool built for the moments you actually want to remember—not endless feeds.
+
+CAPTURE
+Add visual notes with text and imagery. Each entry becomes a small record you can revisit later.
+
+RESURFACE WITH INTENT
+Rate how interesting each moment is. Your weightings work with a time-decay model so compelling notes stay near the top while quieter ones fade—without disappearing forever.
+
+VISUAL TIMELINE
+Every note pairs with an image, so browsing your history feels tangible and satisfying.
+
+COLLECTIONS
+Group related moments and share them with the people who were there. Build a shared record together.
+
+Whether you are logging trips, ideas, nights out, or everyday sparks, Upto helps your most interesting life resurface on your terms.
+
+--- What's New (for updates; max 4000) ---
+Thanks for using Upto. This update includes stability improvements and refinements to the capture and browsing experience.
+
+--- Optional: marketing URL ---
+(Your site, e.g. https://yoursite.com/upto-marketing)
+
+--- Optional: support URL ---
+(Help or contact page)
+
+--- Privacy policy URL ---
+(Required if you collect data or use analytics; must be a public URL)
+
+================================================================================
+Screenshot order suggestion (upload same narrative for each device size)
+================================================================================
+1. Brand — Upto. · Keep what matters. · Capture & resurface moments
+2. Resurface — Rate what matters. · Upto's ranking mechanism resurfaces it.
+3. Visual notes — Add an image to every note. · Your own, search, or Upto adds one
+4. Collections — Group notes into collections. · Invite others to collaborate
+
+PNG files generated in screenshots/iphone-1290x2796/ and screenshots/ipad-2048x2732/
+Regenerate: cd AppStore && .venv/bin/python generate_screenshots.py

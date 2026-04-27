@@ -2,10 +2,16 @@ import SwiftUI
 
 struct ContactPickerSheet: View {
     let recentNames: [String]
-    let onSelect: (String) -> Void
+    /// Single-tap pick (import flows, dismiss per tap when `dismissesOnSelect`).
+    var onSelect: ((String) -> Void)?
+    /// When set, rows toggle with a checkmark; **Done** applies the full selection. `onSelect` is ignored.
+    var onCommitMulti: (([String]) -> Void)?
+    var initialMultiSelection: [String] = []
     /// Remove this name from the persisted “recent” list only (does not change the current note selection).
     var onRemoveRecent: ((String) -> Void)? = nil
     var navigationTitle: String = "Add contact"
+    /// When false, each pick calls `onSelect` and the sheet stays open until the user taps Done (legacy single-add mode).
+    var dismissesOnSelect: Bool = true
     /// Leading bar button (e.g. "Back" for shared-note import, "Cancel" elsewhere).
     var leadingToolbarTitle: String = "Cancel"
     /// When true, shows a trailing Skip control; `onSkip` runs after the sheet dismisses.
@@ -14,6 +20,11 @@ struct ContactPickerSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var query: String = ""
+    @State private var stagedContactNames: [String] = []
+
+    private var usesMultiCommit: Bool {
+        onCommitMulti != nil
+    }
 
     private var trimmedQuery: String {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -40,6 +51,28 @@ struct ContactPickerSheet: View {
         }
     }
 
+    private func contactKey(_ s: String) -> String {
+        s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+    }
+
+    private func isStaged(_ name: String) -> Bool {
+        let k = contactKey(name)
+        return stagedContactNames.contains { contactKey($0) == k }
+    }
+
+    private func toggleStaged(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let k = contactKey(trimmed)
+        if let idx = stagedContactNames.firstIndex(where: { contactKey($0) == k }) {
+            stagedContactNames.remove(at: idx)
+        } else {
+            let normalized = NoteDraft.normalizedContactNames(stagedContactNames)
+            guard normalized.count < NoteDraft.ComposerLimits.maxContacts else { return }
+            stagedContactNames.append(trimmed)
+        }
+    }
+
     var body: some View {
         NavigationView {
             List {
@@ -57,10 +90,14 @@ struct ContactPickerSheet: View {
                 if !trimmedQuery.isEmpty && !exactMatchExists {
                     Section {
                         Button {
-                            let name = trimmedQuery
-                            guard !name.isEmpty else { return }
-                            onSelect(name)
-                            dismiss()
+                            if usesMultiCommit {
+                                toggleStaged(trimmedQuery)
+                            } else {
+                                let name = trimmedQuery
+                                guard !name.isEmpty else { return }
+                                onSelect?(name)
+                                if dismissesOnSelect { dismiss() }
+                            }
                         } label: {
                             HStack(spacing: 10) {
                                 ContactInitialsBadge(name: trimmedQuery, size: 28)
@@ -73,6 +110,11 @@ struct ContactPickerSheet: View {
                                         .foregroundColor(.gray)
                                 }
                                 Spacer()
+                                if usesMultiCommit, isStaged(trimmedQuery) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.system(size: 22))
+                                        .foregroundColor(.black)
+                                }
                             }
                             .padding(.vertical, 4)
                         }
@@ -92,6 +134,22 @@ struct ContactPickerSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(leadingToolbarTitle) { dismiss() }
                 }
+                if usesMultiCommit {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") {
+                            let out = Array(
+                                NoteDraft.normalizedContactNames(stagedContactNames)
+                                    .prefix(NoteDraft.ComposerLimits.maxContacts)
+                            )
+                            onCommitMulti?(out)
+                            dismiss()
+                        }
+                    }
+                } else if !dismissesOnSelect {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }
+                    }
+                }
                 if showsSkip {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Skip") {
@@ -101,6 +159,11 @@ struct ContactPickerSheet: View {
                             }
                         }
                     }
+                }
+            }
+            .onAppear {
+                if usesMultiCommit {
+                    stagedContactNames = NoteDraft.normalizedContactNames(initialMultiSelection)
                 }
             }
         }
@@ -113,14 +176,23 @@ struct ContactPickerSheet: View {
             Text(name)
                 .foregroundColor(.black)
             Spacer()
+            if usesMultiCommit, isStaged(name) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 22))
+                    .foregroundColor(.black)
+            }
         }
         .padding(.vertical, 2)
         .contentShape(Rectangle())
         .onTapGesture {
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
-            onSelect(trimmed)
-            dismiss()
+            if usesMultiCommit {
+                toggleStaged(trimmed)
+            } else {
+                onSelect?(trimmed)
+                if dismissesOnSelect { dismiss() }
+            }
         }
 
         if let onRemoveRecent {
@@ -136,4 +208,3 @@ struct ContactPickerSheet: View {
         }
     }
 }
-

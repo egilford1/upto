@@ -6,19 +6,36 @@
 //
 
 import Foundation
+import PhotosUI
 import SwiftUI
 import UIKit
+
+enum ImageSearchSelectionMode {
+    /// Tap toggles membership (Add composer — pick several, then Add / Done).
+    case toggleMulti
+    /// Tap replaces the whole selection with that one URL (e.g. note detail).
+    case replaceSingle
+}
 
 struct ImageSearchSheet: View {
     let textEntry: String
     /// Keyboard accessory + bottom link label: `"Back"` when opened from the wand (or editor); `"Skip"` when nudged from Done without a note/image.
     let dismissWithoutImageTitle: String
     @StateObject private var viewModel = ImageSearchViewModel()
-    @Binding var selectedImageUrl: String?
+    @Binding var selectedImageUrls: [String]
     @Binding var showSheet: Bool
+    var selectionMode: ImageSearchSelectionMode = .toggleMulti
+    /// Max distinct image URLs in multi-select mode (Add composer). Ignored for `replaceSingle`.
+    var maxMultiSelections: Int = NoteDraft.ComposerLimits.maxPhotos
+    /// After a valid Add, run before `onConfirmImageSaveNote` (e.g. merge working URLs into the composer).
+    var onCommitSearchSelection: (() -> Void)? = nil
     @State private var searchText: String = ""
     @State private var searchFieldFocused = false
     @State private var showImageSelectionWarning = false
+    @State private var showPhotoLibraryPicker = false
+    @State private var selectedLibraryPhotoItem: PhotosPickerItem?
+    /// Add composer multi-pick: toggles here; parent binding updates only when user taps Done (keyboard or bottom).
+    @State private var stagedMultiImageURLs: [String] = []
 
     /// Fixed height for the omnibox row so typing / autosuggest never shifts the search bar vertically.
     private let imageSearchOmniboxHeight: CGFloat = 44
@@ -26,20 +43,64 @@ struct ImageSearchSheet: View {
     let onSkipAutoSave: (() -> Void)?
     /// When title is `Skip` (Done flow), invoked after the user picks an image and taps Add — same save as tapping Done with text + image.
     let onConfirmImageSaveNote: (() -> Void)?
+    /// Called when a local photo is picked from the Photos icon.
+    let onLocalPhotoPicked: ((Data) -> Void)?
 
+    init(
+        textEntry: String,
+        selectedImageUrls: Binding<[String]>,
+        showSheet: Binding<Bool>,
+        dismissWithoutImageTitle: String = "Back",
+        selectionMode: ImageSearchSelectionMode = .toggleMulti,
+        maxMultiSelections: Int = NoteDraft.ComposerLimits.maxPhotos,
+        onCommitSearchSelection: (() -> Void)? = nil,
+        onSkipAutoSave: (() -> Void)? = nil,
+        onConfirmImageSaveNote: (() -> Void)? = nil,
+        onLocalPhotoPicked: ((Data) -> Void)? = nil
+    ) {
+        self.textEntry = textEntry
+        self.dismissWithoutImageTitle = dismissWithoutImageTitle
+        self.selectionMode = selectionMode
+        self.maxMultiSelections = max(0, maxMultiSelections)
+        self.onCommitSearchSelection = onCommitSearchSelection
+        self.onSkipAutoSave = onSkipAutoSave
+        self.onConfirmImageSaveNote = onConfirmImageSaveNote
+        self.onLocalPhotoPicked = onLocalPhotoPicked
+        self._selectedImageUrls = selectedImageUrls
+        self._showSheet = showSheet
+        let initialQuery = Self.collapsedSearchInput(textEntry).trimmingCharacters(in: .whitespacesAndNewlines)
+        self._searchText = State(initialValue: initialQuery)
+    }
+
+    /// Legacy single-URL binding (note detail): tap replaces selection with one URL.
     init(
         textEntry: String,
         selectedImageUrl: Binding<String?>,
         showSheet: Binding<Bool>,
         dismissWithoutImageTitle: String = "Back",
         onSkipAutoSave: (() -> Void)? = nil,
-        onConfirmImageSaveNote: (() -> Void)? = nil
+        onConfirmImageSaveNote: (() -> Void)? = nil,
+        onLocalPhotoPicked: ((Data) -> Void)? = nil
     ) {
         self.textEntry = textEntry
         self.dismissWithoutImageTitle = dismissWithoutImageTitle
+        self.selectionMode = .replaceSingle
+        self.maxMultiSelections = 1
+        self.onCommitSearchSelection = nil
         self.onSkipAutoSave = onSkipAutoSave
         self.onConfirmImageSaveNote = onConfirmImageSaveNote
-        self._selectedImageUrl = selectedImageUrl
+        self.onLocalPhotoPicked = onLocalPhotoPicked
+        self._selectedImageUrls = Binding(
+            get: {
+                if let s = selectedImageUrl.wrappedValue?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+                    return [s]
+                }
+                return []
+            },
+            set: { urls in
+                selectedImageUrl.wrappedValue = urls.first
+            }
+        )
         self._showSheet = showSheet
         let initialQuery = Self.collapsedSearchInput(textEntry).trimmingCharacters(in: .whitespacesAndNewlines)
         self._searchText = State(initialValue: initialQuery)
@@ -86,6 +147,9 @@ struct ImageSearchSheet: View {
             )
         }
         .onAppear {
+            if selectionMode == .toggleMulti {
+                stagedMultiImageURLs = []
+            }
             let q = queryForSearchRequest
             if !q.isEmpty {
                 viewModel.fetchImageData(query: q)
@@ -105,6 +169,17 @@ struct ImageSearchSheet: View {
                 viewModel.clearAutocompleteSuggestions()
             }
         }
+        .onChange(of: selectedLibraryPhotoItem) { newItem in
+            Task {
+                guard let newItem else { return }
+                guard let data = try? await newItem.loadTransferable(type: Data.self) else { return }
+                await MainActor.run {
+                    onLocalPhotoPicked?(data)
+                    showSheet = false
+                }
+            }
+        }
+        .photosPicker(isPresented: $showPhotoLibraryPicker, selection: $selectedLibraryPhotoItem, matching: .images)
     }
 
     private var searchChromeHeader: some View {
@@ -117,9 +192,14 @@ struct ImageSearchSheet: View {
                 onSubmit: submitImageSearch,
                 isImageSearchLoading: viewModel.isImageSearchLoading,
                 hasSelectedImage: hasSelectedImageForToolbar,
+                commitButtonTitle: imageSearchCommitButtonTitle,
                 dismissWithoutImageTitle: dismissWithoutImageTitle,
                 onAdd: confirmAddImageTapped,
-                onDismissWithoutConfirming: skipImageSearch
+                onDismissWithoutConfirming: skipImageSearch,
+                onOpenPhotos: {
+                    searchFieldFocused = false
+                    showPhotoLibraryPicker = true
+                }
             )
             .frame(height: imageSearchOmniboxHeight)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -220,22 +300,22 @@ struct ImageSearchSheet: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 10))
                                 .overlay(
                                     Group {
-                                        if selectedImageUrl == imageUrl {
+                                        if isImageResultSelected(imageUrl) {
                                             Image(systemName: "checkmark.circle.fill")
-                                                .foregroundColor(.black)
-                                                .background(Color.white.opacity(0.9))
-                                                .clipShape(Circle())
-                                                .padding(5)
+                                                .font(.system(size: 22))
+                                                .foregroundColor(.white)
+                                                .shadow(color: .black.opacity(0.35), radius: 2, x: 0, y: 1)
+                                                .padding(6)
                                         }
                                     },
-                                    alignment: .bottomTrailing
+                                    alignment: .topTrailing
                                 )
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 10)
-                                        .stroke(selectedImageUrl == imageUrl ? Color.black : Color.clear, lineWidth: 3)
+                                        .stroke(isImageResultSelected(imageUrl) ? Color.black : Color.clear, lineWidth: 3)
                                 )
                                 .onTapGesture {
-                                    selectedImageUrl = imageUrl
+                                    applyImageResultTap(imageUrl)
                                 }
                         } placeholder: {
                             Color.gray
@@ -277,9 +357,45 @@ struct ImageSearchSheet: View {
         .frame(minHeight: 260)
     }
 
+    private var imageSearchCommitButtonTitle: String {
+        selectionMode == .toggleMulti ? "Done" : "Add"
+    }
+
     private var hasSelectedImageForToolbar: Bool {
-        guard let url = selectedImageUrl else { return false }
-        return !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        switch selectionMode {
+        case .toggleMulti:
+            return stagedMultiImageURLs.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        case .replaceSingle:
+            return selectedImageUrls.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        }
+    }
+
+    private func applyImageResultTap(_ imageUrl: String) {
+        let trimmed = imageUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        switch selectionMode {
+        case .toggleMulti:
+            let key = NoteEntry.normalizedPhotoURLKey(trimmed)
+            if let idx = stagedMultiImageURLs.firstIndex(where: { NoteEntry.normalizedPhotoURLKey($0) == key }) {
+                stagedMultiImageURLs.remove(at: idx)
+            } else {
+                let current = NoteDraft.normalizedPhotoURLs(stagedMultiImageURLs).count
+                guard current < maxMultiSelections else { return }
+                stagedMultiImageURLs.append(trimmed)
+            }
+        case .replaceSingle:
+            selectedImageUrls = [trimmed]
+        }
+    }
+
+    private func isImageResultSelected(_ imageUrl: String) -> Bool {
+        let key = NoteEntry.normalizedPhotoURLKey(imageUrl)
+        switch selectionMode {
+        case .toggleMulti:
+            return stagedMultiImageURLs.contains { NoteEntry.normalizedPhotoURLKey($0) == key }
+        case .replaceSingle:
+            return selectedImageUrls.contains { NoteEntry.normalizedPhotoURLKey($0) == key }
+        }
     }
 
     /// Shown when the keyboard is dismissed; keyboard accessory still has Add + Back/Skip while typing.
@@ -306,9 +422,9 @@ struct ImageSearchSheet: View {
     }
 
     private var addCapsuleButton: some View {
-        let hasSelection = selectedImageUrl != nil
+        let hasSelection = hasSelectedImageForToolbar
         return Button(action: confirmAddImageTapped) {
-            Text("Add")
+            Text(imageSearchCommitButtonTitle)
                 .font(.system(size: 16, weight: .semibold))
                 .frame(maxWidth: UIScreen.main.bounds.width * 0.4)
                 .padding(.vertical, 11)
@@ -339,15 +455,22 @@ struct ImageSearchSheet: View {
         if dismissWithoutImageTitle == "Skip" {
             onSkipAutoSave?()
         }
-        selectedImageUrl = nil
+        stagedMultiImageURLs = []
+        selectedImageUrls = []
         showSheet = false
     }
 
     private func confirmAddImageTapped() {
-        if selectedImageUrl == nil {
+        if !hasSelectedImageForToolbar {
             showImageSelectionWarning = true
         } else {
+            if selectionMode == .toggleMulti {
+                let merged = NoteDraft.normalizedPhotoURLs(stagedMultiImageURLs)
+                selectedImageUrls = Array(merged.prefix(maxMultiSelections))
+            }
+            onCommitSearchSelection?()
             onConfirmImageSaveNote?()
+            stagedMultiImageURLs = []
             showSheet = false
         }
     }
@@ -417,9 +540,12 @@ private struct ChromeOmniboxSearchField: UIViewRepresentable {
     var onSubmit: () -> Void
     var isImageSearchLoading: Bool
     var hasSelectedImage: Bool
+    /// Toolbar confirmation title (e.g. **Done** for multi-select, **Add** for single).
+    var commitButtonTitle: String = "Add"
     var dismissWithoutImageTitle: String
     var onAdd: () -> Void
     var onDismissWithoutConfirming: () -> Void
+    var onOpenPhotos: () -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -460,7 +586,7 @@ private struct ChromeOmniboxSearchField: UIViewRepresentable {
         ph.isHidden = !text.isEmpty
 
         tv.inputAccessoryView = context.coordinator.buildKeyboardToolbar()
-        context.coordinator.lastToolbarState = (isImageSearchLoading, hasSelectedImage, dismissWithoutImageTitle)
+        context.coordinator.lastToolbarState = (isImageSearchLoading, hasSelectedImage, dismissWithoutImageTitle, commitButtonTitle)
 
         return tv
     }
@@ -472,7 +598,7 @@ private struct ChromeOmniboxSearchField: UIViewRepresentable {
         }
         context.coordinator.placeholderLabel?.isHidden = !text.isEmpty
 
-        let newToolbarState = (isImageSearchLoading, hasSelectedImage, dismissWithoutImageTitle)
+        let newToolbarState = (isImageSearchLoading, hasSelectedImage, dismissWithoutImageTitle, commitButtonTitle)
         if context.coordinator.lastToolbarState.map({ $0 != newToolbarState }) ?? true {
             context.coordinator.lastToolbarState = newToolbarState
             uiView.inputAccessoryView = context.coordinator.buildKeyboardToolbar()
@@ -495,8 +621,8 @@ private struct ChromeOmniboxSearchField: UIViewRepresentable {
         var parent: ChromeOmniboxSearchField
         weak var placeholderLabel: UILabel?
         var appliedSwiftUIFocus = false
-        /// (isLoading, hasSelectedImage, dismissTitle) — rebuild accessory when any changes.
-        var lastToolbarState: (Bool, Bool, String)?
+        /// (isLoading, hasSelectedImage, dismissTitle, commitTitle) — rebuild accessory when any changes.
+        var lastToolbarState: (Bool, Bool, String, String)?
 
         init(parent: ChromeOmniboxSearchField) {
             self.parent = parent
@@ -509,18 +635,29 @@ private struct ChromeOmniboxSearchField: UIViewRepresentable {
             let spacer = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
 
             let dismissTitle = parent.dismissWithoutImageTitle
+            let photo = UIBarButtonItem(
+                image: UIImage(systemName: "photo"),
+                style: .plain,
+                target: self,
+                action: #selector(openPhotosTapped)
+            )
+            photo.tintColor = .label
             if parent.isImageSearchLoading {
                 let dismiss = UIBarButtonItem(title: dismissTitle, style: .done, target: self, action: #selector(dismissWithoutConfirmingTapped))
-                toolbar.items = [spacer, dismiss]
+                toolbar.items = [photo, spacer, dismiss]
             } else if parent.hasSelectedImage {
                 let dismiss = UIBarButtonItem(title: dismissTitle, style: .plain, target: self, action: #selector(dismissWithoutConfirmingTapped))
-                let add = UIBarButtonItem(title: "Add", style: .done, target: self, action: #selector(addTapped))
-                toolbar.items = [spacer, dismiss, add]
+                let add = UIBarButtonItem(title: parent.commitButtonTitle, style: .done, target: self, action: #selector(addTapped))
+                toolbar.items = [photo, spacer, dismiss, add]
             } else {
                 let dismiss = UIBarButtonItem(title: dismissTitle, style: .done, target: self, action: #selector(dismissWithoutConfirmingTapped))
-                toolbar.items = [spacer, dismiss]
+                toolbar.items = [photo, spacer, dismiss]
             }
             return toolbar
+        }
+
+        @objc private func openPhotosTapped() {
+            parent.onOpenPhotos()
         }
 
         @objc private func dismissWithoutConfirmingTapped() {

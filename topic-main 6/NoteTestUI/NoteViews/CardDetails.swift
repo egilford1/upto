@@ -1,5 +1,6 @@
 
 import SwiftUI
+import UIKit
 import Foundation
 import Firebase
 import FirebaseStorage
@@ -9,6 +10,7 @@ struct NoteDetailView: View {
     var isShortListItem = false
     @State var title: String = ""
     let entry: NoteEntry
+    var onEditRequested: ((NoteEntry) -> Void)? = nil
     @Environment(\.presentationMode) var presentationMode
     @State private var offset = CGFloat.zero
     @State private var showingEditView = false
@@ -19,7 +21,7 @@ struct NoteDetailView: View {
     @State private var selectedConfirmedClusterId: String?
     @State private var showNameChange = false
     @AppStorage(CategoryStore.customCategoryDefaultsKey) private var customCategoryName: String = ""
-    private var categories: [String] { CategoryStore.viewCategories(custom: customCategoryName) }
+    private var categories: [String] { CategoryStore.addCategories(custom: customCategoryName) }
     private var recentCustomCategoryNamesForPicker: [String] {
         guard let name = CategoryStore.customCategoryDisplayName(from: customCategoryName), !name.isEmpty else {
             return []
@@ -40,12 +42,41 @@ struct NoteDetailView: View {
     @EnvironmentObject var vm: FirestoreManager
     @State var errorMessage: AppError? = nil
 
-    private var detailContactTrimmed: String {
-        entry.contactName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    private var detailContactNames: [String] {
+        entry.resolvedContactNames()
     }
 
-    private var detailCollectionTrimmed: String {
-        entry.collectionName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    private var detailContactLine: String {
+        detailContactNames.joined(separator: ", ")
+    }
+
+    private var detailCollectionTitles: [String] {
+        entry.resolvedSavedCollectionTitles()
+    }
+
+    private var detailCollectionLine: String {
+        detailCollectionTitles.joined(separator: ", ")
+    }
+
+    private var detailCollectionIconVariant: CollectionIconBadge.Variant {
+        let titles = detailCollectionTitles
+        guard !titles.isEmpty else { return .singleCard }
+        if titles.count > 1 { return .multipleCards }
+        var sizesByNormTitle: [String: Int] = [:]
+        for folder in vm.allFolders {
+            let raw = folder.id?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !raw.isEmpty else { continue }
+            let key = NoteEntry.normalizedSavedCollectionKey(raw)
+            let noteCount = Set(folder.noteIds ?? folder.entries?.compactMap(\.id) ?? []).count
+            sizesByNormTitle[key] = max(sizesByNormTitle[key] ?? 0, noteCount)
+        }
+        for raw in titles {
+            let key = NoteEntry.normalizedSavedCollectionKey(raw)
+            if (sizesByNormTitle[key] ?? 0) > 1 {
+                return .multipleCards
+            }
+        }
+        return .singleCard
     }
 
     private var isSharedNote: Bool {
@@ -60,20 +91,26 @@ struct NoteDetailView: View {
             return
         }
         customCategoryName = ""
-        let newCats = CategoryStore.viewCategories(custom: customCategoryName)
+        let newCats = CategoryStore.addCategories(custom: customCategoryName)
         if !newCats.contains(editedCategory) {
             editedCategory = newCats.first ?? "Story"
         }
     }
 
-    init(isShortListItem: Bool = false, title: String = "", entry: NoteEntry) {
+    init(
+        isShortListItem: Bool = false,
+        title: String = "",
+        entry: NoteEntry,
+        onEditRequested: ((NoteEntry) -> Void)? = nil
+    ) {
         self.isShortListItem = isShortListItem
         self.title = title
         self.entry = entry
+        self.onEditRequested = onEditRequested
         let plainTitle = NoteDetailView.plainText(from: entry.field1RichText) ?? entry.field1
         self._editedTitle = State(initialValue: plainTitle)
         self._editedCategory = State(initialValue: entry.selectedButton)
-        self._currentPhotoURL = State(initialValue: entry.photoURL)
+        self._currentPhotoURL = State(initialValue: entry.resolvedPhotoURLs().first)
         self._selectedConfirmedClusterId = State(initialValue: entry.confirmedClusterId)
     }
 
@@ -81,6 +118,21 @@ struct NoteDetailView: View {
         ZStack(alignment: .bottom) {
             ScrollView {
                 VStack(spacing: 20) {
+                    HStack {
+                        Button(action: {
+                            presentationMode.wrappedValue.dismiss()
+                        }) {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundColor(.black)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Back")
+                        Spacer()
+                    }
+                    .padding(.horizontal)
+                    .padding(.top, 8)
+
                     if let urlString = currentPhotoURL, let url = URL(string: urlString) {
                         ZStack(alignment: .bottomTrailing) {
                             LocalCachedImage(url: url) { image in
@@ -97,17 +149,26 @@ struct NoteDetailView: View {
                                     .padding(.horizontal)
                             }
 
-                            if !detailContactTrimmed.isEmpty || !detailCollectionTrimmed.isEmpty {
+                            if !detailContactNames.isEmpty || !detailCollectionTitles.isEmpty {
                                 VStack(alignment: .leading, spacing: 6) {
-                                    if !detailContactTrimmed.isEmpty {
-                                        if isSharedNote {
-                                            SharedByInitialsBadge(name: detailContactTrimmed, size: 34)
-                                        } else {
-                                            ContactInitialsBadge(name: detailContactTrimmed, size: 34)
+                                    if !detailContactNames.isEmpty {
+                                        HStack(spacing: -8) {
+                                            ForEach(Array(detailContactNames.prefix(4)), id: \.self) { name in
+                                                if isSharedNote {
+                                                    SharedByInitialsBadge(name: name, size: 34)
+                                                } else {
+                                                    ContactInitialsBadge(name: name, size: 34)
+                                                }
+                                            }
+                                        }
+                                        if detailContactNames.count > 4 {
+                                            Text("+\(detailContactNames.count - 4)")
+                                                .font(.system(size: 11, weight: .bold))
+                                                .foregroundColor(.secondary)
                                         }
                                     }
-                                    if !detailCollectionTrimmed.isEmpty {
-                                        CollectionIconBadge(size: 34)
+                                    if !detailCollectionTitles.isEmpty {
+                                        CollectionIconBadge(size: 34, variant: detailCollectionIconVariant)
                                     }
                                 }
                                 .padding(.leading, 28)
@@ -151,29 +212,33 @@ struct NoteDetailView: View {
                             }
                         }
                     } else {
-                        if !detailContactTrimmed.isEmpty || !detailCollectionTrimmed.isEmpty {
+                        if !detailContactNames.isEmpty || !detailCollectionTitles.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
-                                if !detailContactTrimmed.isEmpty {
-                                    HStack {
-                                        if isSharedNote {
-                                            SharedByInitialsBadge(name: detailContactTrimmed, size: 34)
-                                        } else {
-                                            ContactInitialsBadge(name: detailContactTrimmed, size: 34)
+                                if !detailContactNames.isEmpty {
+                                    HStack(alignment: .center, spacing: 10) {
+                                        HStack(spacing: -8) {
+                                            ForEach(Array(detailContactNames.prefix(4)), id: \.self) { name in
+                                                if isSharedNote {
+                                                    SharedByInitialsBadge(name: name, size: 34)
+                                                } else {
+                                                    ContactInitialsBadge(name: name, size: 34)
+                                                }
+                                            }
                                         }
-                                        Text(detailContactTrimmed)
+                                        Text(detailContactLine)
                                             .font(.system(size: 14, weight: .semibold))
                                             .foregroundColor(.black)
-                                            .lineLimit(1)
+                                            .lineLimit(2)
                                         Spacer()
                                     }
                                 }
-                                if !detailCollectionTrimmed.isEmpty {
+                                if !detailCollectionTitles.isEmpty {
                                     HStack {
-                                        CollectionIconBadge(size: 34)
-                                        Text(detailCollectionTrimmed)
+                                        CollectionIconBadge(size: 34, variant: detailCollectionIconVariant)
+                                        Text(detailCollectionLine)
                                             .font(.system(size: 14, weight: .semibold))
                                             .foregroundColor(.black)
-                                            .lineLimit(1)
+                                            .lineLimit(2)
                                         Spacer()
                                     }
                                 }
@@ -218,7 +283,7 @@ struct NoteDetailView: View {
                         .sheet(isPresented: $showCustomCategorySheet) {
                             CustomCategoryEditorSheet(
                                 recentNames: recentCustomCategoryNamesForPicker,
-                                reserved: CategoryStore.baseViewCategories,
+                                reserved: CategoryStore.customCategoryReservedNames,
                                 onSave: { name in
                                     customCategoryName = name
                                     editedCategory = name
@@ -368,10 +433,14 @@ struct NoteDetailView: View {
             // Floating Icons (Edit, Share, Delete)
             HStack(spacing: 30) {
                 FloatingButton(icon: isEditing ? "checkmark.circle" : "pencil.circle") {
-                    if isEditing {
-                        saveChanges()
+                    if let onEditRequested {
+                        onEditRequested(entry)
+                    } else {
+                        if isEditing {
+                            saveChanges()
+                        }
+                        isEditing.toggle()
                     }
-                    isEditing.toggle()
                 }
 
                 FloatingButton(icon: "square.and.arrow.up.circle") {
@@ -540,8 +609,10 @@ struct NoteDetailView: View {
         var updates: [String: Any] = [:]
         if let url = url {
             updates["photoURL"] = url
+            updates["photoURLs"] = [url]
         } else {
             updates["photoURL"] = FieldValue.delete()
+            updates["photoURLs"] = FieldValue.delete()
         }
 
         db.collection("yourCollection").document(entryId).updateData(updates) { error in
@@ -707,14 +778,18 @@ struct NoteDetailView: View {
 // Floating Button Component
 struct FloatingButton: View {
     var icon: String
+    /// SF Symbol point size (default matches original 30pt look).
+    var iconSize: CGFloat = 30
+    /// Padding around the icon inside the circle.
+    var contentPadding: CGFloat = 16
     var action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 30))
+                .font(.system(size: iconSize))
                 .foregroundColor(.black)
-                .padding()
+                .padding(contentPadding)
                 .background(Color.white.opacity(0.9))
                 .clipShape(Circle())
                 .shadow(radius: 5)

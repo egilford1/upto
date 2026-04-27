@@ -1,7 +1,13 @@
 import SwiftUI
 import Foundation
+import UIKit
 import FirebaseFirestore
 import FirebaseAuth
+
+enum CollectionsDisplayMode: String, CaseIterable {
+    case collections
+    case people
+}
 
 /// Clusters that still have at least one note in `entries` (confirmed vs auto-semantic id).
 func uptoClustersHavingNotes(_ clusters: [UptoCluster], entries: [NoteEntry]) -> [UptoCluster] {
@@ -37,7 +43,7 @@ struct CollectionsCarouselView: View {
                     ForEach(clusters, id: \.id) { cluster in
                         let clusterId = cluster.id ?? ""
                         let notes = notesForCluster(cluster, clusterId: clusterId, entries: entries)
-                        let imageURL = notes.compactMap { $0.photoURL }.compactMap(URL.init).first
+                        let imageURL = notes.compactMap { $0.resolvedPhotoURLs().first }.compactMap { URL(string: $0) }.first
                         NavigationLink(
                             destination: CollectionNotesView(
                                 cluster: cluster,
@@ -75,6 +81,7 @@ struct UserSavedCollectionsCarouselsView: View {
     let folders: [ShortListItem]
     @ObservedObject var firestoreManager: FirestoreManager
     var sortMode: ViewNotesSortOption
+    var displayMode: CollectionsDisplayMode = .collections
     @Binding var shortlist: [NoteEntry]
     var onToggleFavorite: (NoteEntry) -> Void
     var onShareCollection: (_ title: String, _ noteIds: [String]) -> Void = { _, _ in }
@@ -84,22 +91,77 @@ struct UserSavedCollectionsCarouselsView: View {
             .filter { !firestoreManager.resolvedOrderedNotes(for: $0, sortMode: sortMode).isEmpty }
             .sorted { $0.createdAt.dateValue() > $1.createdAt.dateValue() }
     }
+    
+    private struct PersonRow: Identifiable {
+        let id: String
+        let title: String
+        let notes: [NoteEntry]
+    }
+    
+    private var groupedByPersonRows: [PersonRow] {
+        var buckets: [String: [NoteEntry]] = [:]
+        
+        for folder in orderedFolders {
+            let resolved = firestoreManager.resolvedOrderedNotes(for: folder, sortMode: sortMode)
+            for note in resolved {
+                let raw = note.resolvedContactNames().first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let label = raw.isEmpty ? "Unknown person" : raw
+                buckets[label, default: []].append(note)
+            }
+        }
+        
+        return buckets.keys
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+            .compactMap { person in
+                let notes = buckets[person] ?? []
+                var seen = Set<String>()
+                let deduped = notes.filter { note in
+                    let key = note.id ?? "\(note.field1)|\(note.createdAt.dateValue().timeIntervalSince1970)"
+                    if seen.contains(key) { return false }
+                    seen.insert(key)
+                    return true
+                }
+                let ordered = sortedNoteEntries(deduped, mode: sortMode)
+                guard !ordered.isEmpty else { return nil }
+                return PersonRow(id: person, title: person, notes: ordered)
+            }
+    }
 
     var body: some View {
-        ForEach(orderedFolders) { folder in
-            UserSavedCollectionCarouselRow(
-                title: folder.id ?? "Collection",
-                notes: firestoreManager.resolvedOrderedNotes(for: folder, sortMode: sortMode),
-                shortlist: $shortlist,
-                onToggleFavorite: onToggleFavorite,
-                onShare: {
-                    let fromDoc = folder.noteIds ?? []
-                    let resolved = fromDoc.isEmpty
-                        ? firestoreManager.resolvedOrderedNotes(for: folder, sortMode: sortMode).compactMap(\.id)
-                        : fromDoc
-                    onShareCollection(folder.id ?? "Collection", resolved)
+        Group {
+            if displayMode == .collections {
+                ForEach(orderedFolders) { folder in
+                    UserSavedCollectionCarouselRow(
+                        title: folder.id ?? "Collection",
+                        notes: firestoreManager.resolvedOrderedNotes(for: folder, sortMode: sortMode),
+                        shortlist: $shortlist,
+                        displayMode: displayMode,
+                        firestoreManager: firestoreManager,
+                        onToggleFavorite: onToggleFavorite,
+                        onShare: {
+                            let fromDoc = folder.noteIds ?? []
+                            let resolved = fromDoc.isEmpty
+                                ? firestoreManager.resolvedOrderedNotes(for: folder, sortMode: sortMode).compactMap(\.id)
+                                : fromDoc
+                            onShareCollection(folder.id ?? "Collection", resolved)
+                        }
+                    )
                 }
-            )
+            } else {
+                ForEach(groupedByPersonRows) { row in
+                    UserSavedCollectionCarouselRow(
+                        title: row.title,
+                        notes: row.notes,
+                        shortlist: $shortlist,
+                        displayMode: displayMode,
+                        firestoreManager: firestoreManager,
+                        onToggleFavorite: onToggleFavorite,
+                        onShare: {
+                            onShareCollection(row.title, row.notes.compactMap(\.id))
+                        }
+                    )
+                }
+            }
         }
     }
 }
@@ -108,10 +170,33 @@ private struct UserSavedCollectionCarouselRow: View {
     let title: String
     let notes: [NoteEntry]
     @Binding var shortlist: [NoteEntry]
+    var displayMode: CollectionsDisplayMode
+    @ObservedObject var firestoreManager: FirestoreManager
     var onToggleFavorite: (NoteEntry) -> Void
     var onShare: () -> Void = {}
 
+    @EnvironmentObject private var carouselDeleteMode: CarouselDeleteModeStore
+    @State private var pressingVisualKey: String?
+    /// Programmatic push — `NavigationLink` as label swallows long-press; tap sets this instead.
+    @State private var navigationDetailNote: NoteEntry?
+
+    private var rowNotesIdSignature: String {
+        notes.map { $0.id ?? "" }.joined(separator: "|")
+    }
+
+    private func completeRowDeleteModeLongPress() {
+        carouselDeleteMode.toggleWithHaptics()
+        pressingVisualKey = nil
+    }
+
     var body: some View {
+        ZStack(alignment: .topLeading) {
+            rowChrome
+            rowHiddenNavigationLink
+        }
+    }
+
+    private var rowChrome: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("| \(title)")
@@ -125,20 +210,111 @@ private struct UserSavedCollectionCarouselRow: View {
             }
             .padding([.leading, .top])
             .padding(.trailing)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(notes, id: \.id) { entry in
-                        NavigationLink(
-                            destination: NoteDetailView(isShortListItem: true, title: title, entry: entry)
-                                .navigationBarHidden(true)
-                        ) {
-                            StoryCard(entry: entry, isFavorited: shortlist.contains { $0.id == entry.id }) {
-                                onToggleFavorite(entry)
+
+            if notes.count <= 1, let only = notes.first {
+                let pressKey = only.carouselLongPressVisualKey
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        StoryCard(entry: only, isFavorited: shortlist.contains { $0.id == only.id }) {
+                            onToggleFavorite(only)
+                        }
+                        .scaleEffect(pressingVisualKey == pressKey ? 0.97 : 1)
+                        .animation(.easeInOut(duration: 0.12), value: pressingVisualKey == pressKey)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            guard !carouselDeleteMode.isActive else { return }
+                            navigationDetailNote = only
+                        }
+                        .carouselCardDeleteOverlay(isActive: carouselDeleteMode.isActive) {
+                            firestoreManager.deleteNoteEntry(only)
+                        }
+                        .onLongPressGesture(
+                            minimumDuration: 1.0,
+                            maximumDistance: 160,
+                            pressing: { pressing in
+                                withAnimation(.easeInOut(duration: 0.12)) {
+                                    pressingVisualKey = pressing ? pressKey : nil
+                                }
+                            },
+                            perform: { completeRowDeleteModeLongPress() }
+                        )
+                    }
+                    .animation(CarouselDeleteLayoutAnimation.deleteReflowSpring, value: rowNotesIdSignature)
+                    .padding(.top, 4)
+                    .padding(.bottom, 4)
+                    .padding([.leading, .top, .bottom])
+                    .background(HorizontalScrollDelaysContentTouchesFix())
+                }
+            } else {
+                let leadKey = "lead:\(title.hashValue)"
+                HStack(alignment: .top, spacing: 8) {
+                    StoryCard(
+                        entry: notes[0],
+                        isFavorited: shortlist.contains { $0.id == notes[0].id },
+                        onFavorite: { onToggleFavorite(notes[0]) },
+                        titleOverride: title,
+                        carouselLayout: .full,
+                        collectionIconVariant: .multipleCards
+                    )
+                    .scaleEffect(pressingVisualKey == leadKey ? 0.97 : 1)
+                    .animation(.easeInOut(duration: 0.12), value: pressingVisualKey == leadKey)
+                    .contentShape(Rectangle())
+                    .carouselCardDeleteOverlay(isActive: carouselDeleteMode.isActive) {
+                        if displayMode == .collections {
+                            firestoreManager.deleteUserSavedCollectionNamed(title)
+                        } else {
+                            firestoreManager.deleteNoteEntry(notes[0])
+                        }
+                    }
+                    .onLongPressGesture(
+                        minimumDuration: 1.0,
+                        maximumDistance: 160,
+                        pressing: { pressing in
+                            withAnimation(.easeInOut(duration: 0.12)) {
+                                pressingVisualKey = pressing ? leadKey : nil
+                            }
+                        },
+                        perform: { completeRowDeleteModeLongPress() }
+                    )
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .top, spacing: 10) {
+                            ForEach(Array(notes.dropFirst()), id: \.id) { entry in
+                                let memberKey = entry.carouselLongPressVisualKey
+                                StoryCard(
+                                    entry: entry,
+                                    isFavorited: shortlist.contains { $0.id == entry.id },
+                                    onFavorite: { onToggleFavorite(entry) },
+                                    carouselLayout: .compactExpanded,
+                                    collectionIconVariant: .multipleCards
+                                )
+                                .scaleEffect(pressingVisualKey == memberKey ? 0.97 : 1)
+                                .animation(.easeInOut(duration: 0.12), value: pressingVisualKey == memberKey)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    guard !carouselDeleteMode.isActive else { return }
+                                    navigationDetailNote = entry
+                                }
+                                .carouselCardDeleteOverlay(isActive: carouselDeleteMode.isActive) {
+                                    firestoreManager.deleteNoteEntry(entry)
+                                }
+                                .onLongPressGesture(
+                                    minimumDuration: 1.0,
+                                    maximumDistance: 160,
+                                    pressing: { pressing in
+                                        withAnimation(.easeInOut(duration: 0.12)) {
+                                            pressingVisualKey = pressing ? memberKey : nil
+                                        }
+                                    },
+                                    perform: { completeRowDeleteModeLongPress() }
+                                )
                             }
                         }
-                        .buttonStyle(.plain)
+                        .padding(.bottom, 6)
+                        .background(HorizontalScrollDelaysContentTouchesFix())
                     }
                 }
+                .animation(CarouselDeleteLayoutAnimation.deleteReflowSpring, value: rowNotesIdSignature)
                 .padding(.top, 4)
                 .padding(.bottom, 4)
                 .padding([.leading, .top, .bottom])
@@ -146,6 +322,25 @@ private struct UserSavedCollectionCarouselRow: View {
         }
         .background(Color.white)
         .cornerRadius(8)
+    }
+
+    private var rowHiddenNavigationLink: some View {
+        NavigationLink(
+            destination: Group {
+                if let note = navigationDetailNote {
+                    NoteDetailView(isShortListItem: true, title: title, entry: note)
+                        .navigationBarHidden(true)
+                }
+            },
+            isActive: Binding(
+                get: { navigationDetailNote != nil },
+                set: { if !$0 { navigationDetailNote = nil } }
+            ),
+            label: { EmptyView() }
+        )
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .allowsHitTesting(false)
     }
 }
 
@@ -269,13 +464,7 @@ struct CollectionNotesView: View {
                                 .padding(.top, 10)
                                 .frame(width: contentWidth, alignment: .leading)
 
-                            ForEach(orderedNotes, id: \.id) { note in
-                                NavigationLink(destination: NoteDetailView(entry: note).navigationBarHidden(true)) {
-                                    CollectionPostCard(note: note)
-                                        .frame(width: contentWidth, alignment: .leading)
-                                }
-                                .buttonStyle(.plain)
-                            }
+                            collectionBrowseOverlappingCards(contentWidth: contentWidth)
                         }
                         .padding(.bottom, 18)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -317,8 +506,9 @@ struct CollectionNotesView: View {
                     guard !isConfirmed, !isConfirming, !didConfirm else { return }
                     confirmNow()
                 } label: {
-                    Image(systemName: (isConfirmed || didConfirm) ? "checkmark.circle.fill" : "checkmark.circle")
-                        .foregroundColor(.black)
+                    Image(systemName: "checkmark.circle.fill")
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, .black)
                         .background(Color.white.opacity(0.9))
                         .clipShape(Circle())
                 }
@@ -388,6 +578,52 @@ struct CollectionNotesView: View {
                     .foregroundColor(.red)
             }
         }
+    }
+
+    /// Full-width leading card unchanged; following cards overlap with a small strip visible on the right.
+    @ViewBuilder
+    private func collectionBrowseOverlappingCards(contentWidth: CGFloat) -> some View {
+        if orderedNotes.isEmpty {
+            EmptyView()
+        } else if orderedNotes.count == 1, let note = orderedNotes.first {
+            NavigationLink(destination: NoteDetailView(entry: note).navigationBarHidden(true)) {
+                CollectionPostCard(note: note)
+                    .frame(width: contentWidth, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+        } else {
+            collectionBrowsePeekDeck(contentWidth: contentWidth)
+        }
+    }
+
+    /// Deck layout: same as `CollectionStackCard` — front card full size; behind cards only sliver right edges.
+    private func collectionBrowsePeekDeck(contentWidth: CGFloat) -> some View {
+        let peekStep: CGFloat = 6
+        let maxBehind = 4
+        let behindCount = min(orderedNotes.count - 1, maxBehind)
+        let footprintWidth = contentWidth + CGFloat(behindCount) * peekStep
+        let frontNote = orderedNotes[0]
+
+        return ZStack(alignment: .topLeading) {
+            ForEach(1...behindCount, id: \.self) { i in
+                let note = orderedNotes[i]
+                NavigationLink(destination: NoteDetailView(entry: note).navigationBarHidden(true)) {
+                    CollectionPostCard(note: note)
+                        .frame(width: contentWidth, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .offset(x: CGFloat(i) * peekStep)
+                .zIndex(Double(behindCount - i + 1))
+            }
+
+            NavigationLink(destination: NoteDetailView(entry: frontNote).navigationBarHidden(true)) {
+                CollectionPostCard(note: frontNote)
+                    .frame(width: contentWidth, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+            .zIndex(Double(behindCount + 1))
+        }
+        .frame(width: footprintWidth, alignment: .topLeading)
     }
 
     private func applyOrder(noteOrder: [String]?, notes: [NoteEntry], sortMode: ViewNotesSortOption) -> [NoteEntry] {
@@ -513,7 +749,7 @@ private struct CollectionPostCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            let url = URL(string: note.photoURL ?? "")
+            let url = URL(string: note.resolvedPhotoURLs().first ?? "")
             LocalCachedImage(url: url) { image in
                 image.resizable()
             } placeholder: {
@@ -564,7 +800,7 @@ private struct CollectionNoteRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             ZStack(alignment: .topTrailing) {
-                let url = URL(string: note.photoURL ?? "")
+                let url = URL(string: note.resolvedPhotoURLs().first ?? "")
                 LocalCachedImage(url: url) { image in
                     image.resizable()
                 } placeholder: {

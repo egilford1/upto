@@ -2,11 +2,22 @@ import SwiftUI
 
 struct CollectionPickerSheet: View {
     let recentNames: [String]
-    let onSelect: (String) -> Void
+    var onSelect: ((String) -> Void)?
+    /// When set, rows toggle with a checkmark; **Done** applies the full selection.
+    var onCommitMulti: (([String]) -> Void)?
+    var initialMultiSelection: [String] = []
     var onRemoveRecent: ((String) -> Void)? = nil
+    var navigationTitle: String = "Add collection"
+    /// When false, each pick calls `onSelect` until toolbar Done (legacy).
+    var dismissesOnSelect: Bool = true
 
     @Environment(\.dismiss) private var dismiss
     @State private var query: String = ""
+    @State private var stagedCollectionTitles: [String] = []
+
+    private var usesMultiCommit: Bool {
+        onCommitMulti != nil
+    }
 
     private var trimmedQuery: String {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -33,6 +44,24 @@ struct CollectionPickerSheet: View {
         }
     }
 
+    private func isStaged(_ title: String) -> Bool {
+        let key = NoteEntry.normalizedSavedCollectionKey(title)
+        return stagedCollectionTitles.contains { NoteEntry.normalizedSavedCollectionKey($0) == key }
+    }
+
+    private func toggleStaged(_ title: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let key = NoteEntry.normalizedSavedCollectionKey(trimmed)
+        if let idx = stagedCollectionTitles.firstIndex(where: { NoteEntry.normalizedSavedCollectionKey($0) == key }) {
+            stagedCollectionTitles.remove(at: idx)
+        } else {
+            let normalized = NoteDraft.normalizedCollectionTitles(stagedCollectionTitles)
+            guard normalized.count < NoteDraft.ComposerLimits.maxCollections else { return }
+            stagedCollectionTitles.append(trimmed)
+        }
+    }
+
     var body: some View {
         NavigationView {
             List {
@@ -50,10 +79,14 @@ struct CollectionPickerSheet: View {
                 if !trimmedQuery.isEmpty && !exactMatchExists {
                     Section {
                         Button {
-                            let name = trimmedQuery
-                            guard !name.isEmpty else { return }
-                            onSelect(name)
-                            dismiss()
+                            if usesMultiCommit {
+                                toggleStaged(trimmedQuery)
+                            } else {
+                                let name = trimmedQuery
+                                guard !name.isEmpty else { return }
+                                onSelect?(name)
+                                if dismissesOnSelect { dismiss() }
+                            }
                         } label: {
                             HStack(spacing: 10) {
                                 CollectionIconBadge(size: 28)
@@ -66,24 +99,50 @@ struct CollectionPickerSheet: View {
                                         .foregroundColor(.gray)
                                 }
                                 Spacer()
+                                if usesMultiCommit, isStaged(trimmedQuery) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.system(size: 22))
+                                        .foregroundColor(.black)
+                                }
                             }
                             .padding(.vertical, 4)
                         }
                     }
                 }
 
-                Section(header: Text(recentNames.isEmpty ? "No collections yet" : "Recent")) {
+                Section(header: Text(recentNames.isEmpty ? "No collections yet" : "Your collections")) {
                     ForEach(filteredRecentNames, id: \.self) { name in
                         recentRow(name: name)
                     }
                 }
             }
             .listStyle(.insetGrouped)
-            .navigationTitle("Add collection")
+            .navigationTitle(navigationTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
+                }
+                if usesMultiCommit {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") {
+                            let out = Array(
+                                NoteDraft.normalizedCollectionTitles(stagedCollectionTitles)
+                                    .prefix(NoteDraft.ComposerLimits.maxCollections)
+                            )
+                            onCommitMulti?(out)
+                            dismiss()
+                        }
+                    }
+                } else if !dismissesOnSelect {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }
+                    }
+                }
+            }
+            .onAppear {
+                if usesMultiCommit {
+                    stagedCollectionTitles = NoteDraft.normalizedCollectionTitles(initialMultiSelection)
                 }
             }
         }
@@ -96,14 +155,23 @@ struct CollectionPickerSheet: View {
             Text(name)
                 .foregroundColor(.black)
             Spacer()
+            if usesMultiCommit, isStaged(name) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 22))
+                    .foregroundColor(.black)
+            }
         }
         .padding(.vertical, 2)
         .contentShape(Rectangle())
         .onTapGesture {
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
-            onSelect(trimmed)
-            dismiss()
+            if usesMultiCommit {
+                toggleStaged(trimmed)
+            } else {
+                onSelect?(trimmed)
+                if dismissesOnSelect { dismiss() }
+            }
         }
 
         if let onRemoveRecent {

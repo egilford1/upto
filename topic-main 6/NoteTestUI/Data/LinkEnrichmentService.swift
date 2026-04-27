@@ -39,7 +39,7 @@ actor LinkEnrichmentService {
 
         let missingTitle = entry.linkTitle == nil || entry.linkTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true
         let missingDescription = entry.linkDescription == nil || entry.linkDescription?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true
-        let missingImage = entry.photoURL == nil || entry.photoURL?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true
+        let missingImage = entry.resolvedPhotoURLs().isEmpty
         let needsField1Upgrade = isGenericTitle(entry.field1)
 
         if entry.linkEnrichedAt != nil, !missingTitle, !missingDescription, !missingImage, !needsField1Upgrade {
@@ -83,9 +83,10 @@ actor LinkEnrichmentService {
             }
         }
 
-        if (existing.photoURL == nil || existing.photoURL?.isEmpty == true), let imageData = meta.jpegData {
+        if existing.resolvedPhotoURLs().isEmpty, let imageData = meta.jpegData {
             if let downloadURL = await uploadPreviewImage(imageData: imageData, userId: userId, documentId: documentId) {
                 updates["photoURL"] = downloadURL
+                updates["photoURLs"] = [downloadURL]
             }
         }
 
